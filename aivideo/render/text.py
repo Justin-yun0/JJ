@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import functools
 import os
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -18,12 +17,34 @@ from ..utils import ASSETS_DIR, has_hangul, strip_emoji
 FONT_FILES = {
     "blackhan": "BlackHanSans-Regular.ttf",
     "gothic": "NanumGothic-ExtraBold.ttf",
+    "gothic_r": "NanumGothic-Regular.ttf",
     "myeongjo": "NanumMyeongjo-ExtraBold.ttf",
     "pen": "NanumPenScript-Regular.ttf",
     "dohyeon": "DoHyeon-Regular.ttf",
+    "dodum": "GowunDodum-Regular.ttf",
+    "batang": "GowunBatang-Regular.ttf",
     "bebas": "BebasNeue-Regular.ttf",
+    "osd": "VT323-Regular.ttf",
+    "serif_i": "DMSerifDisplay-Italic.ttf",
 }
-LATIN_ONLY = {"bebas": "myeongjo"}
+# Latin-only display fonts -> Korean-capable substitute when the text contains Hangul
+LATIN_ONLY = {"bebas": "myeongjo", "osd": "gothic", "serif_i": "batang"}
+# fonts subset to the 2,350 KS X 1001 syllables -> full-coverage substitute for rarer syllables
+SUBSET_FONTS = {"dodum": "gothic_r", "batang": "myeongjo"}
+
+
+def _ksx1001_only(text: str) -> bool:
+    for ch in text:
+        o = ord(ch)
+        if 0xAC00 <= o <= 0xD7A3:
+            try:
+                if len(ch.encode("euc-kr")) != 2:
+                    return False
+            except UnicodeEncodeError:
+                return False
+        elif 0x3400 <= o <= 0x9FFF:     # Hanja
+            return False
+    return True
 
 SYSTEM_FALLBACKS = [
     "C:/Windows/Fonts/malgunbd.ttf", "C:/Windows/Fonts/malgun.ttf",
@@ -36,6 +57,8 @@ SYSTEM_FALLBACKS = [
 def font_path(key: str, text: str = "") -> str:
     if has_hangul(text) and key in LATIN_ONLY:
         key = LATIN_ONLY[key]
+    if key in SUBSET_FONTS and not _ksx1001_only(text):
+        key = SUBSET_FONTS[key]
     path = ASSETS_DIR / "fonts" / FONT_FILES.get(key, FONT_FILES["gothic"])
     if path.exists():
         return str(path)
@@ -48,9 +71,18 @@ def font_path(key: str, text: str = "") -> str:
     raise FileNotFoundError("사용 가능한 한글 폰트를 찾을 수 없습니다 (assets/fonts 확인).")
 
 
-@functools.lru_cache(maxsize=64)
+@functools.lru_cache(maxsize=16)
+def _font_bytes(path: str) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+@functools.lru_cache(maxsize=96)
 def get_font(path: str, size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(path, max(6, int(size)))
+    import io
+
+    # parse the file once; each size is then a cheap FreeType instance
+    return ImageFont.truetype(io.BytesIO(_font_bytes(path)), max(6, int(size)))
 
 
 def _text_width(font, text: str, spacing: float) -> float:
@@ -113,7 +145,7 @@ def render_text(text: str, font_key: str, size: int, fill=(255, 255, 255), strok
                 stroke_color=(0, 0, 0), shadow: float = 0.0, box: tuple | None = None, max_width: int = 1600,
                 align: str = "center", spacing: float = 0.0, line_gap: float = 0.18, highlight: tuple = (),
                 highlight_color=(255, 214, 0), max_lines: int = 3, glow: float = 0.0,
-                box_pad: float = 0.35) -> np.ndarray:
+                box_pad: float = 0.35, glow_color: tuple | None = None) -> np.ndarray:
     """Render text to a premultiplied RGBA float32 array.
 
     ``spacing`` is extra letter spacing in pixels. ``highlight`` lists word indices drawn in
@@ -175,9 +207,15 @@ def render_text(text: str, font_key: str, size: int, fill=(255, 255, 255), strok
         layers = Image.alpha_composite(layers, bl)
     if glow:
         gl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        draw_text(ImageDraw.Draw(gl), lambda _: tuple(fill) + (int(255 * glow),), False)
+        gcol = tuple(glow_color or fill)
+        draw_text(ImageDraw.Draw(gl), lambda _: gcol + (int(255 * min(1.0, glow)),), True)
         gl = gl.filter(ImageFilter.GaussianBlur(glow_r))
         layers = Image.alpha_composite(layers, gl)
+        if glow > 0.6:   # a second, tighter pass makes neon read as a tube, not a haze
+            gl2 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            draw_text(ImageDraw.Draw(gl2), lambda _: gcol + (255,), True)
+            gl2 = gl2.filter(ImageFilter.GaussianBlur(max(1, glow_r // 4)))
+            layers = Image.alpha_composite(layers, gl2)
     if shadow:
         sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         draw_text(ImageDraw.Draw(sh), lambda _: (0, 0, 0, int(255 * min(1.0, shadow))), True)

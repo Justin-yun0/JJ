@@ -5,3 +5,4 @@ pillow>=10.0
 pillow-heif>=0.13
 imageio-ffmpeg>=0.4.9
 flask>=3.0
+certifi>=2023.7

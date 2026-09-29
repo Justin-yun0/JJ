@@ -10,7 +10,6 @@ import numpy as np
 from ..director import Plan
 from ..media import MediaItem
 from ..styles import Style
-from ..utils import fmt_timestamp
 
 WEEKDAYS_KO = ["월", "화", "수", "목", "금", "토", "일"]
 GENERIC_FOLDERS = {"photos", "photo", "pictures", "images", "image", "videos", "video", "dcim", "camera", "input",
@@ -65,7 +64,9 @@ def _meaningful_folder(inputs: list[str]) -> str | None:
 
 
 def _date_range(items: list[MediaItem]) -> tuple[datetime | None, datetime | None]:
-    ts = sorted(i.timestamp for i in items if i.timestamp)
+    ts = sorted(i.timestamp for i in items if i.timestamp and i.ts_source != "mtime")
+    if not ts:
+        ts = sorted(i.timestamp for i in items if i.timestamp)
     return (ts[0], ts[-1]) if ts else (None, None)
 
 
@@ -84,7 +85,22 @@ def date_text(items: list[MediaItem], lang: str) -> str:
     return f"{a.strftime('%b %d')} - {b.strftime('%b %d, %Y')}"
 
 
-def _title(items, style: Style, lang: str, inputs) -> str:
+def title_from_topic(topic: str) -> str:
+    t = re.sub(r"\s*(?:브이로그|vlog|영상)\s*$", "", (topic or "").strip(), flags=re.I).strip()
+    return t[:24]
+
+
+GENERIC_TOPICS = {"일상", "여행", "브이로그", "데일리", "카페", "루틴", "먹방", "맛집", "캠코더", "감성", "vlog", "travel",
+                  "daily", "trip", "cafe", "routine"}
+
+
+def _title(items, style: Style, lang: str, inputs, topic: str = "") -> str:
+    t = title_from_topic(topic)
+    if t and not all(w.lower() in GENERIC_TOPICS for w in t.split()):
+        return t
+    if t and lang == "ko":
+        a, _ = _date_range(items)
+        return f"{(a or datetime.now()).month}월의 {t}"
     folder = _meaningful_folder(inputs)
     if folder:
         return folder
@@ -108,34 +124,30 @@ def _title(items, style: Style, lang: str, inputs) -> str:
     }.get(style.name, f"{mname} {year}")
 
 
-def heuristic_plan(items: list[MediaItem], style: Style, settings, rng: np.random.Generator) -> Plan:
+OUTRO_TEXT = {
+    "ko": {"thanks": "시청해주셔서 감사합니다", "subscribe": "시청해주셔서 감사합니다", "simple": "오늘의 기록, 끝.",
+           "continue": "다음 편에 계속"},
+    "en": {"thanks": "Thanks for watching", "subscribe": "Thanks for watching", "simple": "The End",
+           "continue": "To be continued"},
+}
+
+
+def heuristic_plan(items: list[MediaItem], style: Style, settings, rng: np.random.Generator, topic: str = "") -> Plan:
     lang = "ko" if settings.lang.startswith("ko") else "en"
     plan = Plan(source="heuristic")
-    plan.title = settings.title or _title(items, style, lang, settings.inputs)
+    plan.title = settings.title or _title(items, style, lang, settings.inputs, topic)
     plan.subtitle = settings.subtitle if settings.subtitle is not None else date_text(items, lang)
-    plan.outro_text = settings.outro_text or ("시청해주셔서 감사합니다" if lang == "ko" else "Thanks for watching")
+    plan.outro_text = settings.outro_text or OUTRO_TEXT[lang].get(style.outro_style, OUTRO_TEXT[lang]["thanks"])
     plan.outro_sub = "구독 · 좋아요 · 알림설정" if lang == "ko" else "Subscribe for more"
     bank = PHRASES[lang]
     ordered = sorted(items, key=lambda i: (i.timestamp or datetime.min, i.name))
-    # chapters by day
-    days = []
-    for it in ordered:
-        d = it.timestamp.date() if it.timestamp else None
-        if d and (not days or days[-1][0] != d):
-            days.append((d, it.id))
-    if 2 <= len(days) <= 12:
-        for n, (d, iid) in enumerate(days, 1):
-            if lang == "ko":
-                plan.chapters[iid] = (f"DAY {n}", f"{d.month}월 {d.day}일 ({WEEKDAYS_KO[d.weekday()]})")
-            else:
-                plan.chapters[iid] = (f"DAY {n}", d.strftime("%b %d, %a"))
     # sparse story captions
     used = set()
     median = float(np.median([i.score for i in items])) if items else 0.5
     since = 3
     for it in ordered:
         since += 1
-        if it.id in plan.chapters or it.speech:
+        if it.speech:
             since = 0
             continue
         if since < 2 or it.score < median * 0.85:
@@ -160,28 +172,7 @@ def heuristic_plan(items: list[MediaItem], style: Style, settings, rng: np.rando
     plan.thumbnail_text = plan.title if len(plan.title) <= 14 else plan.title[:14]
     plan.youtube = {
         "title": plan.title + (f" | {plan.subtitle}" if plan.subtitle else ""),
-        "description": (f"{plan.title}\n{plan.subtitle}\n\n" if lang == "ko" else f"{plan.title}\n{plan.subtitle}\n\n"),
-        "tags": [plan.title, style.label.split(" ")[0], "vlog" if style.name == "vlog" else style.name],
+        "description": "",
+        "tags": [plan.title, style.label.split(" ")[0]],
     }
     return plan
-
-
-def youtube_text(plan: Plan, timeline, lang: str) -> str:
-    yt = plan.youtube or {}
-    lines = [yt.get("title") or plan.title, "", (yt.get("description") or "").strip(), ""]
-    chapters = []
-    a, _ = timeline.body_range
-    chapters.append((0.0, "인트로" if lang == "ko" else "Intro"))
-    for ev in timeline.texts:
-        if ev.kind == "chapter":
-            chapters.append((ev.start, f"{ev.text} {ev.sub}".strip()))
-    if len(chapters) >= 3:
-        lines.append("챕터" if lang == "ko" else "Chapters")
-        for t, name in chapters:
-            lines.append(f"{fmt_timestamp(t)} {name}")
-        lines.append("")
-    tags = yt.get("tags") or []
-    if tags:
-        lines.append(("태그: " if lang == "ko" else "Tags: ") + ", ".join(tags))
-        lines.append(" ".join("#" + re.sub(r"\s+", "", t) for t in tags[:5]))
-    return "\n".join(lines).strip() + "\n"

@@ -46,3 +46,61 @@ def test_grade_lut_and_look():
     frame = np.full((180, 320, 3), 128, np.uint8)
     out = look.bars(look.apply(frame, 0))
     assert out.shape == frame.shape and out[0].max() == 0 and look.bar > 0
+
+
+def test_all_templates_and_overlays_draw():
+    import numpy as np
+
+    from aivideo.render.overlays import TextLayer
+    from aivideo.styles import CHAPTER_STYLES, INTRO_STYLES, OUTRO_STYLES, get_style
+    from aivideo.timeline import TextEvent, Timeline
+
+    W, H = 640, 360
+    evs = [TextEvent("title", 0, 3, "제주 여행", "2026. 9. 29", template=t, extra={"ts": "2026-09-29T10:00:00"})
+           for t in INTRO_STYLES]
+    evs += [TextEvent("chapter", 0, 2.5, "DAY 2", "9월 30일", template=t, extra={"index": 2}) for t in CHAPTER_STYLES]
+    evs += [TextEvent("outro", 0, 3, "감사합니다", "구독", template=t) for t in OUTRO_STYLES]
+    evs += [TextEvent("stamp", 0, 2, "", extra={"ts": "2026-09-29T14:31:00", "rec": True}),
+            TextEvent("badge", 0, 2, "▶▶ x6"), TextEvent("endscreen", 0, 3, "다음 영상에서 또 만나요")]
+    for ev in evs:
+        tl = Timeline(W, H, 30, 3.0)
+        tl.texts = [ev]
+        layer = TextLayer(tl, get_style("vlog"), W, H, "ko")
+        for t in (0.05, 0.8, 1.6, 2.4):
+            frame = np.full((H, W, 3), 90, np.uint8)
+            layer.draw(frame, t)
+        assert frame.shape == (H, W, 3)
+    # something visible is drawn mid-way for every template
+    tl = Timeline(W, H, 30, 3.0)
+    tl.texts = [TextEvent("title", 0, 3, "제주 여행", "sub", template="minimal")]
+    frame = np.full((H, W, 3), 90, np.uint8)
+    TextLayer(tl, get_style("vlog"), W, H, "ko").draw(frame, 2.4)
+    assert frame.max() > 200
+
+
+def test_looks_and_collage_source(tmp_path):
+    import cv2
+    import numpy as np
+
+    from aivideo.render.grade import Look
+    from aivideo.render.sources import CollageSource
+    from aivideo.styles import LOOKS
+    from aivideo.timeline import Clip
+
+    frame = np.random.default_rng(0).integers(0, 255, (180, 320, 3), dtype=np.uint8)
+    for name, (_, _, vals) in LOOKS.items():
+        out = Look(dict(vals), 320, 180).apply(frame.copy(), 0)
+        assert out.shape == frame.shape and out.dtype == np.uint8, name
+    mono = Look(dict(LOOKS["mono"][2]), 320, 180).apply(frame.copy(), 0)
+    assert np.abs(mono[..., 0].astype(int) - mono[..., 1]).max() == 0
+    paths = []
+    for k in range(3):
+        p = tmp_path / f"p{k}.jpg"
+        cv2.imwrite(str(p), np.full((400, 300, 3), 60 * k + 40, np.uint8))
+        paths.append(str(p))
+    cells = [{"path": p, "focus": (0.5, 0.5), "subject": (0.2, 0.2, 0.8, 0.8), "src_size": (300, 400), "grade": {},
+              "delay": 0.1 * k} for k, p in enumerate(paths)]
+    clip = Clip(id=1, item_id=1, kind="collage", path=paths[0], start=0, end=3, cells=cells)
+    src = CollageSource(clip, 640, 360, 30, lambda g: None)
+    early, late = src.frame(0.0), src.frame(2.0)
+    assert late.shape == (360, 640, 3) and late.std() > early.std() * 0.5

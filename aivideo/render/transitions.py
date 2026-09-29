@@ -173,6 +173,161 @@ def blur_dissolve(a, b, p, **_):
     return cv2.addWeighted(_soft_blur(a, amt), 1 - e, _soft_blur(b, amt), e, 0)
 
 
+# --------------------------------------------------------------------------- vlog-style extras
+
+_mask_cache: dict = {}
+
+
+def _coords(h: int, w: int):
+    key = ("coords", h, w)
+    if key not in _mask_cache:
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        _mask_cache[key] = (xx / max(1, w - 1), yy / max(1, h - 1))
+    return _mask_cache[key]
+
+
+def _blend_mask(a, b, mask):
+    """Per-pixel mix: mask=1 shows B. mask is float32 HxW."""
+    mask = np.ascontiguousarray(mask, dtype=np.float32)
+    return cv2.blendLinear(a, b, 1.0 - mask, mask)
+
+
+def film_burn(a, b, p, seed: int = 0, **_):
+    """Film burn: an orange-white flare eats the frame from one edge, the cut hides at the peak."""
+    h, w = a.shape[:2]
+    lw = 96
+    lh = max(8, int(lw * h / w))
+    rng = np.random.default_rng(seed)
+    key = ("burn", lh, lw, seed)
+    if key not in _mask_cache:
+        noise = cv2.GaussianBlur(rng.random((lh, lw)).astype(np.float32), (0, 0), 4)
+        noise = (noise - noise.min()) / max(1e-6, noise.max() - noise.min())
+        xx = np.linspace(0, 1, lw, dtype=np.float32)[None, :]
+        yy = np.linspace(0, 1, lh, dtype=np.float32)[:, None]
+        side = int(rng.integers(4))
+        grad = [xx, 1 - xx, yy * np.ones_like(xx), (1 - yy) * np.ones_like(xx)][side] * np.ones((lh, lw), np.float32)
+        _mask_cache[key] = 0.62 * grad + 0.38 * noise
+    field = _mask_cache[key]
+    k = math.sin(math.pi * p) ** 0.8
+    flick = 1.0 + 0.08 * math.sin(p * 57.0 + seed)
+    m = np.clip((k * 1.45 * flick - (1 - field)) / 0.38, 0, 1)
+    burn = np.zeros((lh, lw, 3), np.float32)
+    burn[..., 0] = 255 * np.clip(m * 1.6, 0, 1)
+    burn[..., 1] = 255 * np.clip(m * 1.1 - 0.12, 0, 1) ** 1.2
+    burn[..., 2] = 255 * np.clip(m - 0.45, 0, 1) ** 1.5 * 1.8
+    burn = cv2.resize(np.clip(burn, 0, 255).astype(np.uint8), (w, h), interpolation=cv2.INTER_LINEAR)
+    if 0.42 < p < 0.58:
+        base = crossfade(a, b, (p - 0.42) / 0.16)
+    else:
+        base = a if p < 0.5 else b
+    base = cv2.convertScaleAbs(base, alpha=1 + 0.5 * k)
+    # screen blend: 1 - (1-a)(1-b)
+    return cv2.subtract(255, cv2.multiply(cv2.subtract(255, base), cv2.subtract(255, burn), scale=1 / 255.0))
+
+
+def _rotate_scale(img, angle, scale):
+    h, w = img.shape[:2]
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), angle, scale)
+    return cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+
+
+def spin(a, b, p, direction: int = 1, **_):
+    """Spin: A whirls away, B whirls in, with rotational blur at the turn."""
+    h, w = a.shape[:2]
+    small = (w // 2, h // 2)
+    if p < 0.5:
+        e = ease_in_cubic(p * 2)
+        src, ang, sc = a, direction * 70 * e, 1 + 0.35 * e
+    else:
+        e = 1 - ease_out_cubic((p - 0.5) * 2)
+        src, ang, sc = b, -direction * 70 * e, 1 + 0.35 * e
+    blur = e
+    if blur < 0.05:
+        return _rotate_scale(src, ang, sc)
+    s = cv2.resize(src, small, interpolation=cv2.INTER_AREA)
+    acc = np.zeros(s.shape, np.float32)
+    n = 5
+    for k in range(n):
+        acc += _rotate_scale(s, ang - direction * 14 * blur * k / n, sc)
+    out = (acc / n).astype(np.uint8)
+    return cv2.resize(out, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def wipe(a, b, p, direction: int = 1, **_):
+    """Soft diagonal wipe."""
+    h, w = a.shape[:2]
+    xx, yy = _coords(h, w)
+    diag = xx * 0.8 + yy * 0.2 if direction > 0 else (1 - xx) * 0.8 + yy * 0.2
+    soft = 0.12
+    pos = ease_in_out_cubic(p) * (1 + soft) - soft
+    small = cv2.resize(diag, (w // 4, h // 4), interpolation=cv2.INTER_AREA) if w >= 64 else diag
+    mask = np.clip((pos + soft - small) / soft, 0, 1)
+    return _blend_mask(a, b, cv2.resize(mask, (w, h), interpolation=cv2.INTER_LINEAR))
+
+
+def iris(a, b, p, **_):
+    """Iris: B opens as a growing circle from the centre."""
+    h, w = a.shape[:2]
+    key = ("dist", h, w)
+    if key not in _mask_cache:
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        d = np.sqrt((xx - w / 2) ** 2 + (yy - h / 2) ** 2)
+        _mask_cache[key] = d / d.max()
+    d = _mask_cache[key]
+    r = ease_in_out_cubic(p) * 1.08
+    soft = 0.05
+    small = cv2.resize(d, (w // 4, h // 4), interpolation=cv2.INTER_AREA) if w >= 64 else d
+    mask = np.clip((r - small) / soft, 0, 1)
+    return _blend_mask(a, b, cv2.resize(mask, (w, h), interpolation=cv2.INTER_LINEAR))
+
+
+def luma_fade(a, b, p, **_):
+    """Luminance-keyed dissolve: B's highlights bloom in first, shadows last."""
+    h, w = a.shape[:2]
+    lb = cv2.resize(cv2.cvtColor(b, cv2.COLOR_RGB2GRAY), (w // 4, h // 4), interpolation=cv2.INTER_AREA)
+    lb = cv2.GaussianBlur(lb, (0, 0), 3).astype(np.float32) / 255.0
+    t = ease_in_out_sine(p)
+    mask = np.clip((lb - (1 - t * 1.5)) / 0.5, 0, 1)
+    mask = np.maximum(mask, t ** 3)
+    mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_LINEAR)
+    return _blend_mask(a, b, mask)
+
+
+def push_up(a, b, p, direction: int = 1, **_):
+    """Vertical push (A leaves upwards, B enters from below) - natural for 9:16 videos."""
+    h, w = a.shape[:2]
+    e = ease_in_out_quint(p)
+    shift = int(round(e * h))
+    out = np.empty_like(a)
+    if direction > 0:
+        out[: h - shift] = a[shift:]
+        out[h - shift:] = b[:shift]
+    else:
+        out[shift:] = a[: h - shift]
+        out[:shift] = b[h - shift:]
+    k = int(h * 0.05 * math.sin(math.pi * p))
+    if k >= 3:
+        out = cv2.blur(out, (1, k))
+    return out
+
+
+def rgb_split(a, b, p, **_):
+    """Chromatic punch: the image zooms and its colour channels tear apart at the cut."""
+    base = a if p < 0.5 else b
+    inten = math.sin(math.pi * p)
+    if inten < 0.03:
+        return base.copy()
+    h, w = base.shape[:2]
+    s = 1 + 0.12 * inten
+    out = _scale_about_center(base, s)
+    shift = int(w * 0.018 * inten) + 1
+    res = out.copy()
+    res[:, :, 0] = np.roll(out[:, :, 0], shift, axis=1)
+    res[:, :, 2] = np.roll(out[:, :, 2], -shift, axis=1)
+    res[:, :, 1] = np.roll(out[:, :, 1], shift // 2, axis=0)
+    return res
+
+
 TRANSITIONS = {
     "crossfade": crossfade,
     "dip_black": dip_black,
@@ -185,6 +340,13 @@ TRANSITIONS = {
     "glitch": glitch,
     "light_leak": light_leak,
     "blur_dissolve": blur_dissolve,
+    "film_burn": film_burn,
+    "spin": spin,
+    "wipe": wipe,
+    "iris": iris,
+    "luma_fade": luma_fade,
+    "push_up": push_up,
+    "rgb_split": rgb_split,
 }
 
 

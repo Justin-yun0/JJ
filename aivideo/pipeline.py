@@ -1,7 +1,6 @@
 """End-to-end pipeline: ingest -> analyse -> transcribe -> AI plan -> music -> edit -> render -> mix."""
 from __future__ import annotations
 
-import json
 import shutil
 import tempfile
 import time
@@ -13,26 +12,25 @@ import numpy as np
 from . import ffmpeg
 from .ai import claude, heuristics, transcribe
 from .analysis import analyze_items, remove_duplicates
-from .audio import synth
 from .audio.beats import analyze_music, fit_music
-from .audio.composer import GENRES, compose, pick_bpm, sections_from_bars
+from .audio.composer import GENRES, pick_bpm
 from .audio.mixer import build_soundtrack
 from .config import ASPECTS, Settings
 from .director import Director, Plan
 from .media import ingest, scan_inputs
 from .render.compositor import render_video
-from .render.thumbnail import make_thumbnail
-from .styles import get_style
+from .styles import customize, get_style
 from .utils import fmt_srt_time, log, rng_for, setup_logging
 
 STAGES = [  # (key, weight, label)
     ("ingest", 0.02, "파일 불러오는 중"),
-    ("analyze", 0.12, "AI 장면 분석 중"),
-    ("speech", 0.08, "음성 인식 중"),
-    ("plan", 0.05, "AI 연출 계획 중"),
-    ("music", 0.07, "AI 음악 작곡 중"),
+    ("analyze", 0.11, "AI 장면 분석 중"),
+    ("speech", 0.07, "음성 인식 중"),
+    ("youtube", 0.03, "유튜브 인기 영상 학습 중"),
+    ("plan", 0.04, "AI 연출 계획 중"),
+    ("music", 0.08, "AI 음악 작곡 중"),
     ("edit", 0.01, "편집 타임라인 구성 중"),
-    ("render", 0.58, "영상 렌더링 중"),
+    ("render", 0.57, "영상 렌더링 중"),
     ("audio", 0.05, "사운드 믹싱 중"),
     ("finish", 0.02, "마무리 중"),
 ]
@@ -64,6 +62,7 @@ class Result:
     video: str
     srt: str | None = None
     thumbnail: str | None = None
+    thumbnails: list = field(default_factory=list)
     youtube: str | None = None
     project: str | None = None
     duration: float = 0.0
@@ -72,10 +71,20 @@ class Result:
     plan_source: str = ""
     music: str = ""
     stats: dict = field(default_factory=dict)
+    package: dict = field(default_factory=dict)       # YouTube titles / description / tags
+    request: dict = field(default_factory=dict)       # what was understood from the request
+    learned: list = field(default_factory=list)       # YouTube trend summary lines
+    notes: list = field(default_factory=list)         # editing notes (chapters, shortfalls, ...)
+    chapters: list = field(default_factory=list)
 
 
 class MusicFactory:
-    """Provides the beat grid before the edit is fixed, then the final track sized to the edit."""
+    """Music for the director: the beat grid while the edit is planned, then the final track(s).
+
+    ``song_plan(n)`` decides genre + tempo for each of ``n`` songs (long videos change songs per
+    chapter block, drawn from the style's genre palette); ``render(specs)`` composes them in
+    parallel and joins them into one soundtrack with one continuous beat grid.
+    """
 
     def __init__(self, settings: Settings, style, genre: str, rng: np.random.Generator):
         self.settings, self.style, self.genre, self.rng = settings, style, genre, rng
@@ -86,33 +95,54 @@ class MusicFactory:
             self.tail = 1.2
         else:
             self.tail = 2.4 if self.mode == "generate" else 1.0
+        palette = [genre]
+        if not settings.music_genre:
+            palette += [g for g in (style.genres or ()) if g in GENRES and g != genre]
+        self.palette = palette
         self._bpm = None
+        self._plan: list = []
+
+    def _bpm_for(self, genre: str) -> float:
+        rng_range = self.style.bpm if genre == self.style.music_genre else None
+        return pick_bpm(genre, self.rng, rng_range)
 
     def bpm_hint(self) -> float:
         if self._bpm is None:
-            if self.mode == "file":
-                self._bpm = float(self.analysis.bpm)
-            else:
-                self._bpm = pick_bpm(self.genre, self.rng, self.style.bpm if self.genre == self.style.music_genre else None)
+            self._bpm = float(self.analysis.bpm) if self.mode == "file" else self._bpm_for(self.genre)
         return self._bpm
 
-    def make(self, hook_bars: int, intro_bars: int, body_bars: int, outro_bars: int):
-        bpm = self.bpm_hint()
+    def song_plan(self, n: int) -> list[tuple[str, float]]:
+        first = (self.genre if self.mode != "file" else "file", self.bpm_hint())
+        plan = [first]
+        for k in range(1, n):
+            g = self.palette[k % len(self.palette)] if self.mode == "generate" else first[0]
+            bpm = self._bpm_for(g) if self.mode == "generate" else first[1]
+            plan.append((g, bpm))
+        self._plan = plan
+        return plan
+
+    def render(self, specs: list[dict]):
+        """Returns (grid source, audio music or None)."""
+        from .audio.playlist import SongSpec, compose_songs, grid_only, join_songs
+
+        songs = [SongSpec(genre=sp["genre"] if sp["genre"] in GENRES else self.genre, bpm=float(sp["bpm"]),
+                          hook=int(sp["hook"]), intro=int(sp["intro"]), body=int(sp["body"]), outro=int(sp["outro"]),
+                          seed=int(self.rng.integers(1 << 30))) for sp in specs]
         if self.mode == "none":
-            return None
+            return grid_only(songs, self.tail), None
         if self.mode == "generate":
-            secs = sections_from_bars(hook_bars, intro_bars, body_bars, outro_bars, bpm)
-            music = compose(self.genre, secs, bpm, seed=int(self.rng.integers(1 << 30)))
-            synth.clear_caches()
-            return music
-        bar = 240.0 / bpm
-        target = (hook_bars + intro_bars + body_bars + outro_bars) * bar + self.tail
+            results = compose_songs(songs, self.settings.workers)
+            music = results[0] if len(results) == 1 else join_songs(songs, results, self.tail)
+            return music, music
+        bpm = self.bpm_hint()
+        target = sum(sp.bars for sp in songs) * 240.0 / bpm + self.tail
         res = fit_music(self.analysis, target)
         from .audio.beats import sections_from_energy
-        res.sections = sections_from_energy(res)
         from .audio.dsp import normalize_loudness
+
+        res.sections = sections_from_energy(res)
         res.audio = normalize_loudness(res.audio, -14.0, -1.2)
-        return res
+        return res, res
 
 
 def _choose_style(settings: Settings, items, plan: Plan | None):
@@ -144,6 +174,27 @@ def _write_srt(tl, path: str) -> str | None:
     return path
 
 
+def _learn_youtube(settings: Settings, topic: str, lang: str, progress):
+    """Top-video trend profile for the topic (cached for days; quota-friendly). None when unavailable."""
+    from .userconfig import get_key
+
+    key = get_key("YOUTUBE_API_KEY")
+    if not settings.youtube or not key:
+        return None
+    from .styles import STYLE_NAMES
+    from .youtube.profile import YouTubeError, cached_profile, default_query, learn
+
+    style_hint = settings.style if settings.style in STYLE_NAMES else ""
+    try:
+        return learn(topic, key, lang, style_hint, progress=progress)
+    except YouTubeError as exc:
+        log.warning("유튜브 학습: %s", exc)
+        return cached_profile(default_query(topic, style_hint, lang), lang, max_age_days=60)
+    except Exception as exc:  # never let learning break a render
+        log.warning("유튜브 학습을 건너뜁니다: %s", exc)
+        return None
+
+
 def create_video(settings: Settings, progress_cb=None) -> Result:
     setup_logging(settings.verbose, settings.quiet)
     prog = Progress(progress_cb)
@@ -153,7 +204,20 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
     work = Path(tempfile.mkdtemp(prefix="aivideo_", dir=str(out_path.parent)))
     seed = settings.seed if settings.seed is not None else int(time.time()) % 100000
     rng = rng_for(seed, "director")
+    lang = "ko" if settings.lang.startswith("ko") else "en"
     try:
+        # 0. the creator's request ----------------------------------------------------
+        interp = None
+        if (settings.request or "").strip():
+            from .ai import request as request_mod
+
+            interp = request_mod.interpret(settings.request, lang, settings.use_llm, settings.llm_model)
+            request_mod.apply_request(settings, interp, set(getattr(settings, "_explicit", ()) or ()))
+            lang = "ko" if settings.lang.startswith("ko") else "en"
+            if interp.notes:
+                log.info("요청사항 반영: %s", " / ".join(interp.notes))
+        if settings.intro_style == "none":
+            settings.intro = False
         # 1. ingest ---------------------------------------------------------------
         prog("ingest", 0.0)
         visual, audio_files = scan_inputs(settings.inputs)
@@ -177,67 +241,97 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
             elif any(i.kind == "video" and i.has_audio for i in items):
                 log.info("음성 자막: faster-whisper 미설치 (pip install faster-whisper) - 스토리 자막만 생성합니다.")
         prog("speech", 1.0)
-        # 4. creative plan ---------------------------------------------------------
+        # 4. learn from top YouTube videos -------------------------------------------
+        topic = (settings.youtube_topic or (interp.topic if interp else "")).strip()
+        profile = _learn_youtube(settings, topic, lang, prog.stage("youtube"))
+        learned = profile.summary() if profile else []
+        settings._learned = learned + ([f"예시 제목: {t}" for t in profile.titles.get("samples", [])[:5]]
+                                       if profile else [])
+        prog("youtube", 1.0)
+        # 5. creative plan ---------------------------------------------------------
         prog("plan", 0.1)
-        pre_style = get_style(settings.style) if settings.style not in ("auto", "", None) else get_style("vlog")
-        heur = heuristics.heuristic_plan(items, pre_style, settings, rng_for(seed, "captions"))
+        pre_style = customize(get_style(settings.style) if settings.style not in ("auto", "", None) else get_style("vlog"),
+                              settings)
+        heur = heuristics.heuristic_plan(items, pre_style, settings, rng_for(seed, "captions"), topic)
         plan = claude.claude_plan(items, pre_style, settings, heur) or heur
-        style = _choose_style(settings, items, plan)
+        style = customize(_choose_style(settings, items, plan), settings)
         if plan.source == "heuristic" and style.name != pre_style.name:
-            plan = heuristics.heuristic_plan(items, style, settings, rng_for(seed, "captions"))
+            plan = heuristics.heuristic_plan(items, style, settings, rng_for(seed, "captions"), topic)
         if settings.title:
             plan.title = settings.title
+        if profile is not None and settings.look in ("auto", "", None):
+            for k, v in profile.grade_bias().items():
+                if k == "saturation":
+                    style.grade.saturation *= 1 + v
+                else:
+                    setattr(style.grade, k, getattr(style.grade, k) + v)
         log.info("스타일: %s | 제목: %s | AI: %s", style.label, plan.title,
                  "Claude" if plan.source == "claude" else "오프라인")
         prog("plan", 1.0)
-        # 5. output format ----------------------------------------------------------
+        # 6. output format ----------------------------------------------------------
         aspect = settings.aspect if settings.aspect in ASPECTS else style.default_aspect
         W, H = settings.resolution(aspect)
-        # 6. music + edit ------------------------------------------------------------
+        # 7. music + edit ------------------------------------------------------------
         prog("music", 0.05)
         genre = settings.music_genre or plan.music_genre or style.music_genre
         if genre not in GENRES:
             genre = style.music_genre
         factory = MusicFactory(settings, style, genre, rng_for(seed, "music"))
-        director = Director(items, style, settings, plan, rng, W, H)
+        director = Director(items, style, settings, plan, rng, W, H, profile.hints() if profile else None)
         tl, music = director.build(factory)
-        prog("music", 1.0, f"음악 준비 완료 ({(music.genre if music else '없음')}, {tl.meta.get('bpm', 0):.0f} BPM)")
+        songs = tl.meta.get("songs") or []
+        prog("music", 1.0, f"음악 준비 완료 ({(music.genre if music else '없음')}, {len(songs) or 1}곡)")
         prog("edit", 1.0)
         tl.meta.update({"style": style.name, "aspect": aspect, "seed": seed, "plan_source": plan.source})
-        # 7. render -----------------------------------------------------------------
+        # 8. render -----------------------------------------------------------------
         silent = str(work / "video.mp4")
-        render_video(tl, style, silent, str(work), settings.encoder(), settings.workers,
-                     "ko" if settings.lang.startswith("ko") else "en", prog.stage("render"))
-        # 8. audio -------------------------------------------------------------------
+        render_video(tl, style, silent, str(work), settings.encoder(), settings.workers, lang, prog.stage("render"))
+        # 9. audio -------------------------------------------------------------------
         prog("audio", 0.1)
         wav = str(work / "mix.wav")
         build_soundtrack(tl, music, wav, music_volume=settings.music_volume, duck_db=style.duck_db,
                          original_audio=settings.original_audio, sfx_on=settings.sfx)
         prog("audio", 1.0)
-        # 9. mux + extras ---------------------------------------------------------------
+        # 10. mux + extras --------------------------------------------------------------
         prog("finish", 0.2)
         ffmpeg.mux(silent, wav, str(out_path))
         stem = out_path.with_suffix("")
         res = Result(video=str(out_path), duration=tl.duration, title=plan.title, style=style.name,
-                     plan_source=plan.source, music=(music.genre if music else "none"))
+                     plan_source=plan.source, music=(music.genre if music else "none"), learned=learned,
+                     notes=list(tl.meta.get("notes", [])), chapters=list(tl.chapters))
+        if interp is not None:
+            res.request = interp.to_dict()
         res.srt = _write_srt(tl, str(stem) + ".srt")
         if settings.thumbnail:
             thumb_item = next((i for i in items if i.id == plan.thumbnail_item), None) or max(items, key=lambda i: i.score)
             try:
-                res.thumbnail = make_thumbnail(thumb_item, plan.thumbnail_text or plan.title, style,
-                                               str(stem) + "_thumbnail.jpg")
+                from .render.thumbnail import THUMB_SIZES, make_thumbnails
+
+                band = (profile.thumbs or {}).get("text_band") if profile else None
+                res.thumbnails = make_thumbnails(items, thumb_item, plan.thumbnail_text or plan.title, style, str(stem),
+                                                 size=THUMB_SIZES.get(aspect, (1280, 720)), text_band=band)
+                res.thumbnail = res.thumbnails[0] if res.thumbnails else None
             except Exception as exc:
                 log.warning("썸네일 생성 실패: %s", exc)
-        lang = "ko" if settings.lang.startswith("ko") else "en"
+        from .youtube.package import build_package, package_text
+
+        if music is None:
+            music_desc = ""
+        elif factory.mode == "generate":
+            music_desc = ("🎵 음악: JJ AI 영상 스튜디오가 직접 작곡한 오리지널 곡 (저작권 걱정 없음)" if lang == "ko"
+                          else "🎵 Music: original tracks composed by JJ AI Video Studio")
+        else:
+            music_desc = f"🎵 음악: {Path(settings.music).stem}" if lang == "ko" else f"🎵 Music: {Path(settings.music).stem}"
+        res.package = build_package(plan, tl, style, topic, profile, lang, music_desc)
         yt_path = str(stem) + "_youtube.txt"
-        Path(yt_path).write_text(heuristics.youtube_text(plan, tl, lang), encoding="utf-8")
+        Path(yt_path).write_text(package_text(res.package, lang, learned), encoding="utf-8")
         res.youtube = yt_path
         proj = str(stem) + "_project.json"
         Path(proj).write_text(tl.to_json(), encoding="utf-8")
         res.project = proj
         res.stats = {"seconds": round(time.time() - t_start, 1), "clips": len(tl.clips),
                      "transitions": len(tl.transitions), "captions": len(tl.texts), "bpm": tl.meta.get("bpm"),
-                     "resolution": f"{W}x{H}"}
+                     "songs": len(songs), "chapters": len(tl.chapters), "resolution": f"{W}x{H}"}
         prog("finish", 1.0, "완료!")
         log.info("완성: %s (%.1f초, 작업 %.0f초)", out_path, tl.duration, time.time() - t_start)
         return res

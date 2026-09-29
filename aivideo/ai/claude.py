@@ -74,7 +74,10 @@ def available() -> bool:
     if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN") or os.environ.get("ANTHROPIC_PROFILE"):
         return True
     # `ant auth login` stores a profile the SDK picks up automatically
-    return (Path.home() / ".config" / "anthropic").is_dir()
+    try:
+        return (Path.home() / ".config" / "anthropic").is_dir()
+    except (OSError, RuntimeError):     # unreadable or undefined home directory
+        return False
 
 
 def _jpeg_b64(rgb: np.ndarray, max_side: int = 384) -> str:
@@ -96,6 +99,17 @@ def _label(item: MediaItem) -> str:
     return " | ".join(parts)
 
 
+def _extra_context(settings, learned: list[str] | None) -> str:
+    parts = []
+    req = (getattr(settings, "request", "") or "").strip()
+    if req:
+        parts.append("The creator's own request (follow it for titles, captions, chapter names and tone):\n" + req[:1500])
+    if learned:
+        parts.append("What the most-viewed YouTube videos on this topic do (match their title style and tone, "
+                     "not their content):\n- " + "\n- ".join(learned[:10]))
+    return ("\n\n" + "\n\n".join(parts)) if parts else ""
+
+
 def _instructions(style: Style, settings, n_items: int, lang: str) -> str:
     language = "Korean (한국어)" if lang == "ko" else "English"
     style_line = ("Choose the best style for this footage." if settings.style == "auto"
@@ -104,7 +118,9 @@ def _instructions(style: Style, settings, n_items: int, lang: str) -> str:
                   if settings.title else "Write a catchy, specific title (max 16 Korean characters or 40 Latin characters).")
     return f"""Plan an edited video from the {n_items} media items above. Output language: {language}.
 {style_line} Styles: viral (fast entertainment), vlog (daily/travel vlog), cinematic (travel film),
-memories (family/wedding/emotional), shorts (vertical short-form), lofi (calm daily diary).
+memories (family/wedding/emotional), shorts (vertical short-form), lofi (calm daily diary),
+daily (aesthetic day-in-my-life), travel (travel vlog), food (cafe/restaurant), routine (routine/study),
+camcorder (Y2K camcorder).
 {title_line}
 - subtitle: short context line such as the date or place if it is evident (max 24 chars), may be empty.
 - hook_text: for viral/shorts styles a 4-12 character teaser shown over the cold open; otherwise "".
@@ -118,7 +134,8 @@ memories (family/wedding/emotional), shorts (vertical short-form), lofi (calm da
   sub max 16 chars; the id is the first item of that part. Otherwise return [].
 - music_genre: edm | pop | acoustic | cinematic | piano | lofi matching the mood.
 - outro_text: a warm closing line (max 18 chars).
-- youtube_title (max 60 chars), youtube_description (2-4 sentences), youtube_tags (5-12 tags)."""
+- youtube_title (max 60 chars), youtube_description (2-4 sentences), youtube_tags (5-12 tags).""" + \
+        _extra_context(settings, getattr(settings, "_learned", None))
 
 
 def claude_plan(items: list[MediaItem], style: Style, settings, fallback: Plan) -> Plan | None:

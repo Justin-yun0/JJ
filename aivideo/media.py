@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +22,7 @@ except Exception:  # pragma: no cover - optional dependency
     HEIF = False
 
 Image.MAX_IMAGE_PIXELS = 400_000_000
+_ONE_SECOND = timedelta(seconds=1)
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".gif"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".m2ts", ".3gp", ".wmv", ".flv",
@@ -40,6 +41,7 @@ class MediaItem:
     fps: float = 30.0
     has_audio: bool = False
     timestamp: datetime | None = None
+    ts_source: str = ""                # exif | meta | name | mtime | neighbor  (mtime is a weak guess)
     # --- analysis (filled by analysis.py)
     score: float = 0.5
     sharpness: float = 0.0
@@ -186,6 +188,7 @@ def ingest(paths: list[Path]) -> list[MediaItem]:
                         w, h = h, w
                 item = MediaItem(id=len(items), path=str(path), kind="image", width=w, height=h)
                 item.timestamp = ts or _timestamp_from_name(path.name)
+                item.ts_source = "exif" if ts else ("name" if item.timestamp else "")
             else:
                 info = ffmpeg.probe(str(path))
                 if not info.has_video or info.width <= 0 or info.duration <= 0.2:
@@ -193,10 +196,42 @@ def ingest(paths: list[Path]) -> list[MediaItem]:
                     continue
                 item = MediaItem(id=len(items), path=str(path), kind="video", width=info.width, height=info.height,
                                  duration=info.duration, fps=info.fps, has_audio=info.has_audio)
-                item.timestamp = info.creation_time or _timestamp_from_name(path.name)
+                named = _timestamp_from_name(path.name)
+                item.timestamp = info.creation_time or named
+                item.ts_source = "meta" if info.creation_time else ("name" if named else "")
             if item.timestamp is None:
                 item.timestamp = datetime.fromtimestamp(os.path.getmtime(path))
+                item.ts_source = "mtime"
             items.append(item)
         except Exception as exc:
             log.warning("건너뜀 (읽을 수 없음) %s: %s", path.name, exc)
+    _place_undated(items)
     return items
+
+
+def strong_time(item: MediaItem) -> bool:
+    return item.timestamp is not None and item.ts_source not in ("mtime", "")
+
+
+def _place_undated(items: list[MediaItem]) -> None:
+    """Files without a capture date (messenger downloads, edited exports) get the time of their
+    filename neighbour (IMG_0012.MOV sits right after IMG_0011.JPG), instead of today's file date."""
+    dated = [i for i in items if strong_time(i)]
+    if not dated or len(dated) == len(items):
+        return
+    order = sorted(items, key=lambda i: _natural_key(Path(i.path)))   # same folder first, then file name
+    last = None
+    pending = []
+    for it in order:
+        if strong_time(it):
+            last = it
+            for k, p in enumerate(pending):          # undated files before the first dated one
+                p.timestamp = it.timestamp - (len(pending) - k) * _ONE_SECOND
+                p.ts_source = "neighbor"
+            pending = []
+        elif last is not None:
+            it.timestamp = last.timestamp + _ONE_SECOND
+            it.ts_source = "neighbor"
+            last = it
+        else:
+            pending.append(it)
