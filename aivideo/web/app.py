@@ -179,7 +179,7 @@ def create_app() -> Flask:
         elif music_mode == "none":
             music = "none"
         else:
-            music = str(music_path) if (music_path and music_mode != "ai") else "auto"
+            music = "auto"        # AI composes an original track
         title = (form.get("title") or "").strip() or None
         s = Settings(
             inputs=[str(media_dir)], output=str(out_dir / "AI_편집_영상.mp4"),

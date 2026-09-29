@@ -333,6 +333,10 @@ def analyze_items(items: list[MediaItem], progress=None, workers: int = 0) -> No
             except Exception as exc:
                 log.warning("분석 실패 %s: %s", item.name, exc)
                 item.score = 0.3
+        th = item._thumb
+        if th is not None and max(th.shape[:2]) > 400:
+            s = 400 / max(th.shape[:2])
+            item._thumb = cv2.resize(th, (int(th.shape[1] * s), int(th.shape[0] * s)), interpolation=cv2.INTER_AREA)
         with lock:
             done[0] += 1
             if progress:

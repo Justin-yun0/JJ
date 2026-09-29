@@ -29,6 +29,21 @@ class FFmpegError(RuntimeError):
     pass
 
 
+HDR_TRANSFERS = ("arib-std-b67", "smpte2084")
+# HDR (BT.2020 HLG/PQ) -> SDR BT.709 with a filmic tone curve
+TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+           "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
+@functools.lru_cache(maxsize=1)
+def has_filter(name: str) -> bool:
+    try:
+        out = run(["-filters"], check=False).stdout.decode("utf-8", "replace")
+    except Exception:
+        return False
+    return re.search(rf"\s{re.escape(name)}\s", out) is not None
+
+
 @functools.lru_cache(maxsize=1)
 def ffmpeg_exe() -> str:
     env = os.environ.get("AIVIDEO_FFMPEG")
@@ -85,6 +100,7 @@ class ProbeInfo:
     has_audio: bool = False
     creation_time: datetime | None = None
     video_codec: str = ""
+    hdr: bool = False            # HLG / PQ (e.g. iPhone HDR video) -> tone-mapped to SDR when decoding
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -121,6 +137,7 @@ def _probe_ffprobe(path: str) -> ProbeInfo | None:
                 continue
             info.has_video = True
             info.video_codec = st.get("codec_name", "")
+            info.hdr = st.get("color_transfer") in HDR_TRANSFERS
             w, h = int(st.get("width") or 0), int(st.get("height") or 0)
             rot = 0
             tags = st.get("tags") or {}
@@ -170,6 +187,7 @@ def _probe_ffmpeg(path: str) -> ProbeInfo:
         if "Stream #" in line and "Video:" in line and "attached pic" not in line and not info.has_video:
             info.has_video = True
             info.video_codec = line.split("Video:")[1].strip().split(" ")[0].strip(",")
+            info.hdr = any(t in line for t in HDR_TRANSFERS)
             r = _RES_RE.search(line)
             if r:
                 info.width, info.height = int(r.group(1)), int(r.group(2))
@@ -227,6 +245,9 @@ class FrameReader:
         self.w, self.h = int(out_w), int(out_h)
         self.frame_bytes = self.w * self.h * 3
         vf = []
+        info = probe(str(path))
+        if info.hdr and has_filter("zscale") and has_filter("tonemap"):
+            vf.append(TONEMAP)
         if abs(speed - 1.0) > 1e-3:
             vf.append(f"setpts=(PTS-STARTPTS)/{speed:.5f}")
         vf.append(f"fps={fps:.5f}")

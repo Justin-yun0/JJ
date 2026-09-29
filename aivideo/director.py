@@ -25,6 +25,7 @@ from .timeline import Clip, Motion, SfxEvent, TextEvent, Timeline, Transition
 from .utils import log, weighted_choice
 
 MOVING_TRANSITIONS = {"whip", "slide", "zoom_in", "zoom_out"}
+AUTO_MAX_SECONDS = 300
 
 
 @dataclass
@@ -168,6 +169,11 @@ class Director:
     def budget(self, shots: list[Shot], fixed_seconds: float) -> list[Shot]:
         """Fit the shot list to a requested total duration (drop weakest shots / rescale)."""
         target = self.settings.duration
+        if not target and sum(s.desired for s in shots) + fixed_seconds > AUTO_MAX_SECONDS:
+            # hundreds of photos: keep the strongest shots so the video stays watchable
+            target = AUTO_MAX_SECONDS
+            log.info("자동 길이 제한: 가장 좋은 장면 위주로 약 %d분 분량으로 편집합니다 (-d 옵션으로 변경 가능)",
+                     AUTO_MAX_SECONDS // 60)
         if self.style.max_duration:
             target = min(target or self.style.max_duration, self.style.max_duration)
         if not target:

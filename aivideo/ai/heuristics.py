@@ -16,7 +16,10 @@ WEEKDAYS_KO = ["월", "화", "수", "목", "금", "토", "일"]
 GENERIC_FOLDERS = {"photos", "photo", "pictures", "images", "image", "videos", "video", "dcim", "camera", "input",
                    "inputs", "media", "uploads", "upload", "download", "downloads", "desktop", "new folder",
                    "새 폴더", "사진", "동영상", "영상", "카메라", "input_media", "files", "samples", "sample", "tmp",
-                   "temp", "100apple", "screenshots"}
+                   "temp", "100apple", "screenshots", "카카오톡 받은 파일", "kakaotalk", "kakaotalk downloads",
+                   "스크린샷", "바탕화면", "바탕 화면", "다운로드", "문서", "documents", "사진첩", "갤러리", "gallery",
+                   "camera roll", "all photos", "icloud photos", "export", "exports", "원본", "output", "outputs",
+                   "영상편집", "편집", "새로운 폴더", "media files"}
 
 PHRASES = {
     "ko": {
@@ -54,6 +57,8 @@ def _meaningful_folder(inputs: list[str]) -> str | None:
         if not clean or clean.lower() in GENERIC_FOLDERS or re.fullmatch(r"[\d\s.]+", clean) or len(clean) > 30:
             continue
         if re.fullmatch(r"(job|tmp|session)?\s*[0-9a-f]{6,}", clean.lower()):
+            continue
+        if re.match(r"(새 폴더|new folder|untitled|제목 없음|img|dcim|pxl|dsc)", clean.lower()):
             continue
         return clean
     return None

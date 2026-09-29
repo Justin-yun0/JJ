@@ -150,7 +150,8 @@ def _render_parallel(tl: Timeline, style: Style, out_path: str, workdir: str, en
     parts = [str(Path(workdir) / f"part_{k:02d}.mp4") for k in range(workers)]
     jobs = [(tl, style, lang, bounds[k], bounds[k + 1], parts[k], enc, threads) for k in range(workers)]
     try:
-        with ProcessPoolExecutor(workers, mp_context=ctx, initializer=_init_worker, initargs=(counter,)) as pool:
+        pool = ProcessPoolExecutor(workers, mp_context=ctx, initializer=_init_worker, initargs=(counter,))
+        try:
             futs = [pool.submit(_render_segment_shared, j) for j in jobs]
             while True:
                 done, pending = wait(futs, timeout=0.5, return_when=FIRST_EXCEPTION)
@@ -164,6 +165,16 @@ def _render_parallel(tl: Timeline, style: Style, out_path: str, workdir: str, en
                     raise failed[0].exception()
                 if not pending:
                     break
+        except BaseException:
+            # cancelled or failed: stop the other workers now instead of waiting for them
+            for proc in list(getattr(pool, "_processes", {}).values()):
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        pool.shutdown(wait=True)
         ffmpeg.concat_videos(parts, out_path, workdir)
     finally:
         for p in parts:
