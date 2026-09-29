@@ -69,7 +69,7 @@ python -m aivideo doctor                                            # 설치 상
 |---|---|---|
 | `-s, --style` | `auto` `viral` `vlog` `cinematic` `memories` `shorts` `lofi` 또는 학습한 `스타일.json` | `auto` |
 | `-a, --aspect` | `16:9` `9:16` `1:1` `4:5` | 스타일에 맞게 |
-| `-d, --duration` | 목표 길이(초) | 사진 수에 맞춰 자동 |
+| `-d, --duration` | 목표 길이(초) | 사진 수에 맞춰 자동 (아주 많으면 좋은 장면 위주로 약 5분) |
 | `-t, --title` / `--subtitle` / `--outro` | 제목 / 부제 / 엔딩 문구 | AI 작성 |
 | `-m, --music` | `auto`(AI 작곡) · `none` · 음악 파일 경로 | `auto` |
 | `-g, --genre` | `edm` `pop` `acoustic` `cinematic` `piano` `lofi` | 스타일에 맞게 |
