@@ -1,7 +1,6 @@
 """Animated text: captions, intro titles (6 templates), chapter lower-thirds, hook text, end card."""
 from __future__ import annotations
 
-import math
 
 import cv2
 import numpy as np
@@ -9,10 +8,11 @@ import numpy as np
 from ..styles import CaptionStyle, Style
 from ..timeline import TextEvent, Timeline
 from ..utils import clamp, ease_in_out_sine, ease_out_back, ease_out_cubic, ease_out_expo, has_hangul
+from .templates import TemplateMixin
 from .text import blit, draw_rect, render_text, transform
 
 
-class TextLayer:
+class TextLayer(TemplateMixin):
     def __init__(self, tl: Timeline, style: Style, W: int, H: int, lang: str = "ko"):
         self.tl, self.style, self.W, self.H = tl, style, W, H
         self.short = min(W, H)
@@ -35,7 +35,9 @@ class TextLayer:
         return render_text(txt, cs.font, size, tuple(cs.fill), stroke, tuple(cs.stroke_color), cs.shadow,
                            tuple(cs.box) if cs.box else None, int(max_w or self.W * cs.max_width), "center",
                            float(spacing_px if spacing_px is not None else size * cs.letter_spacing), 0.12,
-                           tuple(highlight), tuple(cs.highlight or (255, 214, 0)), cs.max_lines)
+                           tuple(highlight), tuple(cs.highlight or (255, 214, 0)), cs.max_lines,
+                           float(getattr(cs, "glow", 0.0) or 0.0), 0.35,
+                           tuple(cs.glow_color) if getattr(cs, "glow_color", None) else None)
 
     def _caption_y(self, cs: CaptionStyle, img_h: int) -> float:
         y = cs.y * self.H
@@ -77,6 +79,10 @@ class TextLayer:
             k = ease_out_cubic(clamp(local / 0.35))
             dy = (1 - k) * self.H * 0.03
             alpha = k
+        elif anim == "rise":
+            k = ease_out_cubic(clamp(local / 0.5))
+            dy = (1 - k) * self.short * 0.012
+            alpha = ease_in_out_sine(clamp(local / 0.4))
         else:
             alpha = ease_in_out_sine(clamp(local / 0.18))
         if remain < 0.15:
@@ -211,7 +217,7 @@ class TextLayer:
 
     def _title_soft(self, frame, ev, t):
         st = self.style
-        local, dur = t - ev.start, ev.end - ev.start
+        local = t - ev.start
         if local < 0.7:  # fade up from white
             w = 1 - ease_in_out_sine(local / 0.7)
             frame[:] = cv2.addWeighted(frame, 1 - w, np.full_like(frame, 255), w, 0)
@@ -259,6 +265,13 @@ class TextLayer:
 
     # ------------------------------------------------------------------ chapter / outro
     def _draw_chapter(self, frame, ev: TextEvent, t: float):
+        fn = getattr(self, f"_chapter_{ev.template}", None)
+        if fn is not None:
+            fn(frame, ev, t)
+            return
+        self._chapter_lowerthird(frame, ev, t)
+
+    def _chapter_lowerthird(self, frame, ev: TextEvent, t: float):
         st = self.style
         local = t - ev.start
         out_k = clamp((local - (ev.end - ev.start - 0.3)) / 0.3)
@@ -283,6 +296,13 @@ class TextLayer:
                  y + img.shape[0] * 0.45 + ss * 0.5, alpha)
 
     def _draw_outro(self, frame, ev: TextEvent, t: float):
+        fn = getattr(self, f"_outro_{ev.template}", None)
+        if fn is not None:
+            fn(frame, ev, t)
+            return
+        self._outro_thanks(frame, ev, t)
+
+    def _outro_thanks(self, frame, ev: TextEvent, t: float):
         st = self.style
         local = t - ev.start
         k = ease_out_cubic(clamp(local / 0.6))

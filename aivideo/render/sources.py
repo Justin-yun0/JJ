@@ -6,6 +6,7 @@ never aliases: the per-frame work is a single sub-pixel ``warpAffine``.
 """
 from __future__ import annotations
 
+import functools
 import math
 
 import cv2
@@ -58,13 +59,20 @@ def _blur_fill(fg: np.ndarray, W: int, H: int, dim: float = 0.55) -> np.ndarray:
     interp = cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC
     fgr = cv2.resize(fg, (nw, nh), interpolation=interp)
     x0, y0 = (W - nw) // 2, (H - nh) // 2
-    # soft shadow around the foreground
+    # soft shadow around the foreground (constant per layout -> cached)
+    bg = cv2.multiply(bg, _shadow_mask(W, H, nw, nh), scale=1 / 255.0)
+    bg[y0:y0 + nh, x0:x0 + nw] = fgr
+    return bg
+
+
+@functools.lru_cache(maxsize=16)
+def _shadow_mask(W: int, H: int, nw: int, nh: int) -> np.ndarray:
+    x0, y0 = (W - nw) // 2, (H - nh) // 2
     mask = np.zeros((H, W), np.float32)
     mask[y0:y0 + nh, x0:x0 + nw] = 1
     shadow = cv2.GaussianBlur(mask, (0, 0), max(3, min(W, H) * 0.018))
-    bg = (bg.astype(np.float32) * (1 - 0.45 * shadow[..., None])).astype(np.uint8)
-    bg[y0:y0 + nh, x0:x0 + nw] = fgr
-    return bg
+    m = np.clip((1 - 0.45 * shadow) * 255, 0, 255).astype(np.uint8)
+    return np.ascontiguousarray(np.repeat(m[..., None], 3, axis=2))
 
 
 def _sharpen(img: np.ndarray, amount: float = 0.35) -> np.ndarray:
@@ -90,6 +98,10 @@ class Source:
         self.zmax = max(m.z0, m.z1) * (1 + max(0.0, m.punch))
         self.duration = max(1e-3, clip.end - clip.start)
         self.ease = EASINGS.get(m.ease, EASINGS["smooth"])
+        rng = np.random.default_rng(clip.id * 7919 + 13)
+        # handheld shake: a few incommensurate slow sines per axis, like a hand holding a camera
+        self._shake = [(float(rng.uniform(0.35, 1.9)), float(rng.uniform(0, 6.28)), float(rng.uniform(0.4, 1.0)))
+                       for _ in range(6)]
 
     def view(self, t_local: float):
         m = self.clip.motion
@@ -98,7 +110,14 @@ class Source:
         z = lerp(m.z0, m.z1, e)
         if m.punch:
             z *= 1 + m.punch * (1 - ease_out_cubic(min(1.0, t_local / max(1e-3, m.punch_time))))
-        return z, lerp(m.x0, m.x1, e), lerp(m.y0, m.y1, e)
+        cx, cy = lerp(m.x0, m.x1, e), lerp(m.y0, m.y1, e)
+        if m.shake:
+            t_abs = self.clip.start + t_local
+            sx = sum(a * math.sin(2 * math.pi * f * t_abs + ph) for f, ph, a in self._shake[:3]) / 2.0
+            sy = sum(a * math.sin(2 * math.pi * f * t_abs + ph) for f, ph, a in self._shake[3:]) / 2.0
+            cx += sx * m.shake
+            cy += sy * m.shake * 0.8
+        return z, cx, cy
 
     def warp(self, canvas: np.ndarray, base_w: float, base_h: float, t_local: float) -> np.ndarray:
         z, cx, cy = self.view(t_local)
@@ -238,5 +257,94 @@ class VideoSource(Source):
             self.reader = None
 
 
-def make_source(clip: Clip, W: int, H: int, fps: int, lut) -> Source:
+def collage_layout(W: int, H: int, n: int, portrait: bool) -> list[tuple[float, float, float, float]]:
+    """Cell rectangles (x, y, w, h) in pixels for 2-4 images, with thin gutters."""
+    g = max(2.0, min(W, H) * 0.012)
+    wide = W / H >= 1.2
+    tall = H / W >= 1.2
+    cells: list[tuple[float, float, float, float]] = []
+    if n == 2 and (wide or not tall and portrait):
+        cw = (W - 3 * g) / 2
+        cells = [(g, g, cw, H - 2 * g), (2 * g + cw, g, cw, H - 2 * g)]
+    elif n == 2:
+        ch = (H - 3 * g) / 2
+        cells = [(g, g, W - 2 * g, ch), (g, 2 * g + ch, W - 2 * g, ch)]
+    elif n == 3 and wide:
+        cw = (W - 4 * g) / 3
+        cells = [(g + k * (cw + g), g, cw, H - 2 * g) for k in range(3)]
+    elif n == 3 and tall:
+        ch = (H - 4 * g) / 3
+        cells = [(g, g + k * (ch + g), W - 2 * g, ch) for k in range(3)]
+    elif n == 3:
+        cw = (W - 3 * g) / 2
+        ch = (H - 3 * g) / 2
+        cells = [(g, g, cw, H - 2 * g), (2 * g + cw, g, cw, ch), (2 * g + cw, 2 * g + ch, cw, ch)]
+    else:
+        cw = (W - 3 * g) / 2
+        ch = (H - 3 * g) / 2
+        cells = [(g, g, cw, ch), (2 * g + cw, g, cw, ch), (g, 2 * g + ch, cw, ch), (2 * g + cw, 2 * g + ch, cw, ch)]
+    return cells[:n]
+
+
+class CollageSource(Source):
+    """Split screen of 2-4 photos: cells slide in one after another, each with its own slow push-in."""
+
+    def __init__(self, clip: Clip, W: int, H: int, fps: int, lut_fn):
+        super().__init__(clip, W, H, fps)
+        bg = tuple(clip.effects.get("collage_bg", (14, 14, 16)))
+        self.bg = np.empty((H, W, 3), np.uint8)
+        self.bg[:] = bg
+        n = len(clip.cells)
+        portrait = all(c["src_size"][1] > c["src_size"][0] for c in clip.cells)
+        self.rects = collage_layout(W, H, n, portrait)
+        self.cells = []
+        for k, (cell, (x, y, w, h)) in enumerate(zip(clip.cells, self.rects)):
+            iw, ih = cell["src_size"]
+            S = 1.08
+            cw_px, ch_px = _even(w * S), _even(h * S)
+            img = load_image(cell["path"], max_side=int(max(cw_px, ch_px) * 2.2) + 8)
+            ih2, iw2 = img.shape[:2]
+            cx, cy, ccw, cch = _crop_box(iw2, ih2, w / h, cell["focus"], cell["subject"])
+            crop = img[cy:cy + cch, cx:cx + ccw]
+            canvas = cv2.resize(crop, (cw_px, ch_px), interpolation=cv2.INTER_AREA if ccw > cw_px else cv2.INTER_CUBIC)
+            lut = lut_fn(cell.get("grade", {}))
+            if lut is not None:
+                canvas = apply_lut(canvas, lut)
+            self.cells.append({"canvas": canvas, "rect": (int(round(x)), int(round(y)), int(round(w)), int(round(h))),
+                               "delay": float(cell.get("delay", 0.12 * k)), "dir": (-1) ** k,
+                               "zoom_in": k % 2 == 0})
+
+    def frame(self, t_local: float) -> np.ndarray:
+        out = self.bg.copy()
+        u = t_local / self.duration
+        for c in self.cells:
+            x, y, w, h = c["rect"]
+            appear = ease_out_cubic(min(1.0, max(0.0, (t_local - c["delay"]) / 0.35)))
+            if appear <= 0.0:
+                continue
+            canvas = c["canvas"]
+            Ch, Cw = canvas.shape[:2]
+            z = lerp(1.0, 1.06, u) if c["zoom_in"] else lerp(1.06, 1.0, u)
+            s = (w / (Cw / 1.08)) * z
+            M = np.float32([[s, 0, w / 2 - s * Cw / 2], [0, s, h / 2 - s * Ch / 2]])
+            cell = cv2.warpAffine(canvas, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            if appear < 1.0:
+                off = int((1 - appear) * h * 0.18) * c["dir"]
+                roi = out[y:y + h, x:x + w]
+                shifted = roi.copy()
+                if off > 0:
+                    shifted[off:] = cell[:h - off]
+                elif off < 0:
+                    shifted[:h + off] = cell[-off:]
+                else:
+                    shifted = cell
+                out[y:y + h, x:x + w] = cv2.addWeighted(roi, 1 - appear, shifted, appear, 0)
+            else:
+                out[y:y + h, x:x + w] = cell
+        return self.post(out, t_local)
+
+
+def make_source(clip: Clip, W: int, H: int, fps: int, lut, lut_fn=None) -> Source:
+    if clip.kind == "collage":
+        return CollageSource(clip, W, H, fps, lut_fn or (lambda _g: lut))
     return (ImageSource if clip.kind == "image" else VideoSource)(clip, W, H, fps, lut)

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JJ AI 영상 스튜디오</title>
 <link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
 <body>
 <header class="top">
@@ -12,126 +13,356 @@
     <div class="logo">JJ</div>
     <div>
       <h1>AI 영상 스튜디오</h1>
-      <p>사진과 영상을 올리면 AI가 인트로 · 자막 · 음악까지 자동으로 편집합니다</p>
+      <p>사진·영상을 넣고 원하는 영상을 말로 설명하면, 유튜브 인기 영상을 참고해 AI가 편집합니다</p>
     </div>
   </div>
-  <div class="status" id="status"></div>
+  <div class="top-right">
+    <div class="status" id="status"></div>
+    <button id="open-settings" class="btn small">설정</button>
+  </div>
 </header>
 
 <main>
-  <section id="create" class="panel">
-    <div class="step"><span>1</span> 사진 · 영상 올리기</div>
-    <label id="drop" class="drop">
-      <input id="file" type="file" multiple accept="image/*,video/*,audio/*,.heic,.heif,.mov,.mkv">
-      <div class="drop-inner">
-        <div class="drop-icon">+</div>
-        <b>여기로 파일을 끌어다 놓거나 클릭하세요</b>
-        <small>사진(JPG · PNG · HEIC) · 영상(MP4 · MOV) · 배경음악(MP3 · WAV, 선택)</small>
+  <section id="create">
+    <!-- 1. media -->
+    <div class="card">
+      <div class="step"><span>1</span> 사진 · 영상 올리기</div>
+      <div id="remix-banner" class="remix hidden">
+        <span id="remix-text"></span>
+        <button id="remix-new" class="btn small ghost">새 파일로 바꾸기</button>
       </div>
-    </label>
-    <div id="summary" class="summary hidden"></div>
-    <div id="grid" class="grid"></div>
-
-    <div class="step"><span>2</span> 스타일 고르기</div>
-    <div id="styles" class="styles"></div>
-
-    <div class="step"><span>3</span> 세부 설정 <small class="muted">(비워두면 AI가 알아서 정합니다)</small></div>
-    <div class="options">
-      <label class="opt wide">제목
-        <input id="title" type="text" maxlength="40" placeholder="비워두면 AI가 제목을 지어요">
-      </label>
-      <label class="opt">화면 비율
-        <select id="aspect">
-          <option value="auto">자동</option>
-          <option value="16:9">16:9 유튜브</option>
-          <option value="9:16">9:16 쇼츠 · 릴스</option>
-          <option value="1:1">1:1 정사각형</option>
-          <option value="4:5">4:5 인스타그램</option>
-        </select>
-      </label>
-      <label class="opt">길이
-        <select id="duration">
-          <option value="auto">자동 (사진 수에 맞춤)</option>
-          <option value="15">15초</option>
-          <option value="30">30초</option>
-          <option value="60">1분</option>
-          <option value="120">2분</option>
-          <option value="180">3분</option>
-        </select>
-      </label>
-      <label class="opt">배경음악
-        <select id="music">
-          <option value="auto">AI 자동 작곡</option>
-          <option value="file">올린 음악 사용</option>
-          <option value="none">음악 없음</option>
-        </select>
-      </label>
-      <label class="opt">음악 장르
-        <select id="genre">
-          <option value="auto">스타일에 맞게 자동</option>
-          <option value="edm">EDM · 신나는</option>
-          <option value="pop">팝 · 경쾌한</option>
-          <option value="acoustic">어쿠스틱 · 휘파람</option>
-          <option value="cinematic">시네마틱 · 웅장한</option>
-          <option value="piano">피아노 · 감성</option>
-          <option value="lofi">로파이 · 잔잔한</option>
-        </select>
-      </label>
-      <label class="opt">자막
-        <select id="captions">
-          <option value="auto">자동 (음성 + 스토리)</option>
-          <option value="speech">음성 자막만</option>
-          <option value="story">스토리 자막만</option>
-          <option value="off">자막 없음</option>
-        </select>
-      </label>
-      <label class="opt">화질
-        <select id="quality">
-          <option value="standard">표준 1080p</option>
-          <option value="high">고화질 1080p (느림)</option>
-          <option value="draft">빠른 미리보기 540p</option>
-        </select>
-      </label>
-      <div class="opt toggles">
-        <label><input id="intro" type="checkbox" checked> 인트로</label>
-        <label><input id="outro" type="checkbox" checked> 엔딩</label>
-        <label><input id="sfx" type="checkbox" checked> 효과음</label>
+      <div id="upload-area">
+        <label id="drop" class="drop">
+          <input id="file" type="file" multiple accept="image/*,video/*,audio/*,.heic,.heif,.mov,.mkv">
+          <div class="drop-inner">
+            <div class="drop-icon">+</div>
+            <b>여기로 파일이나 폴더를 끌어다 놓거나 클릭하세요</b>
+            <small>사진(JPG · PNG · HEIC) · 영상(MP4 · MOV) · 배경음악(MP3 · WAV, 선택)</small>
+            <small>폴더 안에 하위 폴더(예: "1일차 공항", "2일차 바다")가 있으면 그 이름이 챕터 제목이 됩니다</small>
+          </div>
+        </label>
+        <div class="row gap">
+          <button id="pick-folder" class="btn small" type="button">폴더 통째로 선택</button>
+          <input id="folder" type="file" webkitdirectory directory multiple class="hidden">
+          <button id="clear-files" class="btn small ghost hidden" type="button">모두 빼기</button>
+        </div>
+        <div id="summary" class="summary hidden"></div>
+        <div id="grid" class="grid"></div>
       </div>
+    </div>
+
+    <!-- 2. request -->
+    <div class="card">
+      <div class="step"><span>2</span> 요청사항 <small class="muted">원하는 영상을 자유롭게 적어 주세요</small></div>
+      <textarea id="request" rows="4" maxlength="2000"
+        placeholder="예) 제주도 가족여행 브이로그. 잔잔하고 따뜻한 느낌으로 5분 정도, 인트로는 시네마틱하게, 자막은 크게, 날짜별로 챕터 나눠줘. 마지막엔 '또 만나요' 문구."></textarea>
+      <div class="chips" id="examples"></div>
+      <div id="interp" class="interp hidden">
+        <div class="interp-head">AI가 이해한 내용 <small class="muted">(아래 세부 설정에서 직접 고른 값이 있으면 그 값이 우선)</small></div>
+        <div id="interp-notes" class="tags"></div>
+        <div id="interp-unknown" class="unknown hidden"></div>
+      </div>
+    </div>
+
+    <!-- 3. YouTube learning -->
+    <div class="card">
+      <div class="step"><span>3</span> 유튜브 인기 영상 학습</div>
+      <div id="yt-nokey" class="callout hidden">
+        유튜브 API 키를 넣으면, 같은 주제의 조회수 상위 영상들을 분석해서 길이·구성·음악 교체 간격·제목/태그 스타일·썸네일
+        색감을 편집에 반영합니다. <button class="btn small" id="yt-setkey" type="button">키 넣기</button>
+      </div>
+      <div id="yt-panel">
+        <div class="row gap wrap">
+          <label class="switch"><input id="yt-on" type="checkbox" checked><span></span> 학습 결과를 편집에 반영</label>
+          <input id="yt-topic" type="text" maxlength="40" class="grow" placeholder="주제 (비우면 요청사항·스타일에서 자동: 예) 제주도 여행)">
+          <button id="yt-go" class="btn" type="button">미리 분석해 보기</button>
+        </div>
+        <p class="muted small-text">공식 YouTube Data API로 공개 정보(제목·길이·설명·태그·조회수·썸네일)만 분석합니다. 영상은 내려받지 않습니다. 결과는 3일간 저장됩니다.</p>
+        <div id="yt-result" class="hidden">
+          <ul id="yt-summary" class="bullets"></ul>
+          <div id="yt-examples" class="yt-grid"></div>
+        </div>
+        <p id="yt-err" class="err hidden"></p>
+      </div>
+    </div>
+
+    <!-- 4. style -->
+    <div class="card">
+      <div class="step"><span>4</span> 스타일 <small class="muted">전체 분위기 묶음 · 아래에서 하나씩 바꿀 수 있어요</small></div>
+      <div id="styles" class="styles"></div>
+    </div>
+
+    <!-- 5. options -->
+    <div class="card">
+      <div class="step"><span>5</span> 세부 설정 <small class="muted">'자동'은 스타일·요청사항·AI가 정합니다</small></div>
+      <div class="options">
+        <label class="opt wide">제목
+          <input id="title" type="text" maxlength="40" placeholder="비워두면 AI가 제목을 지어요">
+        </label>
+        <label class="opt">화면 비율
+          <select id="aspect">
+            <option value="auto">자동</option>
+            <option value="16:9">16:9 유튜브</option>
+            <option value="9:16">9:16 쇼츠 · 릴스</option>
+            <option value="1:1">1:1 정사각형</option>
+            <option value="4:5">4:5 인스타그램</option>
+          </select>
+        </label>
+        <label class="opt">길이 (최대 10분)
+          <select id="duration">
+            <option value="auto">자동 (분량에 맞춤)</option>
+            <option value="30">30초</option>
+            <option value="60">1분</option>
+            <option value="90">1분 30초</option>
+            <option value="120">2분</option>
+            <option value="180">3분</option>
+            <option value="300">5분</option>
+            <option value="420">7분</option>
+            <option value="600">10분</option>
+            <option value="custom">직접 입력</option>
+          </select>
+          <span id="dur-custom" class="row gap hidden"><input id="dur-min" type="number" min="0" max="10" value="4"> 분
+            <input id="dur-sec" type="number" min="0" max="59" value="0"> 초</span>
+        </label>
+        <label class="opt">편집 템포
+          <select id="pace">
+            <option value="1">보통</option>
+            <option value="0.75">느긋하게</option>
+            <option value="1.3">빠르게</option>
+          </select>
+        </label>
+        <label class="opt">화질
+          <select id="quality">
+            <option value="standard">표준 1080p</option>
+            <option value="high">고화질 1080p (느림)</option>
+            <option value="draft">빠른 미리보기 540p</option>
+          </select>
+        </label>
+      </div>
+
+      <details class="group" open>
+        <summary>인트로 <small id="sum-intro" class="muted"></small></summary>
+        <div class="picker" id="pick-intro"></div>
+        <div class="options">
+          <label class="opt">하이라이트 오프닝 (콜드 오픈)
+            <select id="hook"><option value="auto">자동</option><option value="on">켜기</option><option value="off">끄기</option></select>
+          </label>
+        </div>
+      </details>
+
+      <details class="group">
+        <summary>챕터 · 중간 넘김 <small id="sum-chapter" class="muted"></small></summary>
+        <div class="options">
+          <label class="opt">챕터 나누기
+            <select id="chapters"></select>
+          </label>
+          <label class="opt wide2">챕터 이름 <small class="muted">(쉼표로 구분, 비우면 자동)</small>
+            <input id="chapter_names" type="text" placeholder="예) 공항, 성산일출봉, 카페, 바다">
+          </label>
+        </div>
+        <div class="picker" id="pick-chapter"></div>
+      </details>
+
+      <details class="group">
+        <summary>전환 효과 · 색감 <small id="sum-look" class="muted"></small></summary>
+        <div class="options">
+          <label class="opt">전환 효과
+            <select id="transition_style"></select>
+          </label>
+        </div>
+        <div class="picker" id="pick-look"></div>
+        <div class="options tri">
+          <label class="opt">레터박스<select id="letterbox" class="tri-sel"></select></label>
+          <label class="opt">필름 그레인<select id="grain" class="tri-sel"></select></label>
+          <label class="opt">날짜 스탬프<select id="date_stamp" class="tri-sel"></select></label>
+          <label class="opt">분할 화면(콜라주)<select id="collage" class="tri-sel"></select></label>
+          <label class="opt">타임랩스<select id="timelapse" class="tri-sel"></select></label>
+          <label class="opt">슬로모션<select id="slow_motion" class="tri-sel"></select></label>
+        </div>
+      </details>
+
+      <details class="group">
+        <summary>자막 <small id="sum-caption" class="muted"></small></summary>
+        <div class="options">
+          <label class="opt">자막 종류
+            <select id="captions">
+              <option value="auto">자동 (음성 + 스토리)</option>
+              <option value="speech">음성 자막만</option>
+              <option value="story">스토리 자막만</option>
+              <option value="off">자막 없음</option>
+            </select>
+          </label>
+          <label class="opt">자막 크기 <output id="cs-out">100%</output>
+            <input id="caption_size" type="range" min="0.7" max="1.5" step="0.05" value="1">
+          </label>
+          <label class="opt">언어
+            <select id="lang"><option value="ko">한국어</option><option value="en">English</option></select>
+          </label>
+        </div>
+        <div class="picker" id="pick-caption"></div>
+      </details>
+
+      <details class="group">
+        <summary>음악 · 소리 <small id="sum-music" class="muted"></small></summary>
+        <div class="options">
+          <label class="opt">배경음악
+            <select id="music">
+              <option value="auto">AI 자동 작곡</option>
+              <option value="file">올린 음악 사용</option>
+              <option value="none">음악 없음</option>
+            </select>
+          </label>
+          <label class="opt">음악 장르
+            <select id="music_genre">
+              <option value="auto">스타일에 맞게 자동</option>
+              <option value="pop">팝 · 경쾌한</option>
+              <option value="acoustic">어쿠스틱 · 기타</option>
+              <option value="lofi">로파이 · 잔잔한</option>
+              <option value="piano">피아노 · 감성</option>
+              <option value="cinematic">시네마틱 · 웅장한</option>
+              <option value="edm">EDM · 신나는</option>
+            </select>
+          </label>
+          <label class="opt">곡 바꾸기 (긴 영상)
+            <select id="music_change">
+              <option value="auto">자동 (1~2분마다)</option>
+              <option value="chapter">챕터마다</option>
+              <option value="single">한 곡으로</option>
+            </select>
+          </label>
+          <label class="opt">음악 크기 <output id="mv-out">100%</output>
+            <input id="music_volume" type="range" min="0.3" max="1.5" step="0.05" value="1">
+          </label>
+          <label class="opt">현장음 (영상 원래 소리)
+            <select id="original_audio">
+              <option value="auto">자동</option>
+              <option value="0">끄기</option>
+              <option value="0.3">작게</option>
+              <option value="0.6">중간</option>
+              <option value="0.9">크게 살리기</option>
+            </select>
+          </label>
+          <div class="opt toggles">
+            <label><input id="sfx" type="checkbox" checked> 효과음</label>
+          </div>
+        </div>
+      </details>
+
+      <details class="group">
+        <summary>엔딩 · 기타 <small id="sum-outro" class="muted"></small></summary>
+        <div class="picker" id="pick-outro"></div>
+        <div class="options">
+          <label class="opt wide2">엔딩 문구
+            <input id="outro_text" type="text" maxlength="40" placeholder="비우면 자동 (예: 시청해주셔서 감사합니다)">
+          </label>
+          <label class="opt">유튜브 최종 화면 공간
+            <select id="endscreen"><option value="0">없음</option><option value="10">10초</option><option value="20">20초</option></select>
+          </label>
+          <label class="opt">장면 선택
+            <select id="focus"><option value="auto">자동</option><option value="people">사람 위주</option><option value="scenery">풍경 위주</option></select>
+          </label>
+          <label class="opt">순서
+            <select id="order">
+              <option value="auto">자동 (AI · 찍은 시간)</option>
+              <option value="time">찍은 시간순</option>
+              <option value="name">파일 이름순</option>
+              <option value="shuffle">랜덤</option>
+            </select>
+          </label>
+          <div class="opt toggles">
+            <label><input id="intro" type="checkbox" checked> 인트로</label>
+            <label><input id="outro" type="checkbox" checked> 엔딩</label>
+          </div>
+        </div>
+      </details>
     </div>
 
     <button id="go" class="go" disabled>AI로 영상 만들기</button>
     <p id="err" class="err hidden"></p>
   </section>
 
-  <section id="progress" class="panel hidden">
+  <section id="progress" class="card hidden">
     <div class="spinner"></div>
     <h2 id="p-title">AI가 편집 중입니다</h2>
     <div class="bar"><div id="p-bar"></div></div>
     <div class="p-row"><span id="p-msg">준비 중</span><span id="p-pct">0%</span></div>
     <div class="p-row muted"><span id="p-time"></span><span id="p-eta"></span></div>
     <ol class="stages" id="stages"></ol>
-    <button id="cancel" class="ghost">취소</button>
+    <button id="cancel" class="btn ghost">취소</button>
   </section>
 
-  <section id="result" class="panel hidden">
+  <section id="result" class="card hidden">
     <h2 id="r-title"></h2>
     <p id="r-meta" class="muted"></p>
     <video id="player" controls playsinline></video>
     <div class="actions">
       <a id="dl-video" class="btn primary" href="#">영상 다운로드</a>
-      <a id="dl-thumb" class="btn" href="#">썸네일</a>
       <a id="dl-srt" class="btn" href="#">자막 (SRT)</a>
+      <a id="dl-yt" class="btn" href="#">유튜브 정보 (TXT)</a>
+      <button id="remake" class="btn">요청 수정해서 다시 만들기</button>
       <button id="again" class="btn ghost">새 영상 만들기</button>
     </div>
-    <div class="yt">
-      <div class="yt-head"><b>유튜브 업로드용 제목 · 설명</b><button id="copy" class="btn small">복사</button></div>
-      <textarea id="yt" readonly></textarea>
+
+    <div class="result-cols">
+      <div>
+        <h3>썸네일 <small class="muted">마음에 드는 것을 받으세요</small></h3>
+        <div id="thumbs" class="thumbs"></div>
+        <h3>편집 내역</h3>
+        <div id="r-request" class="tags"></div>
+        <ul id="r-notes" class="bullets"></ul>
+        <div id="r-chapters"></div>
+        <div id="r-learned"></div>
+      </div>
+      <div>
+        <h3>유튜브 업로드 도우미</h3>
+        <div class="yt-box">
+          <div class="yt-head"><b>제목 추천</b><small class="muted">클릭하면 복사</small></div>
+          <ol id="r-titles" class="titles"></ol>
+          <div class="yt-head"><b>설명 (타임라인 포함)</b><button class="btn small copy" data-target="r-desc">복사</button></div>
+          <textarea id="r-desc" rows="10" readonly></textarea>
+          <div class="yt-head"><b>태그</b><button class="btn small copy" data-target="r-tags">복사</button></div>
+          <textarea id="r-tags" rows="3" readonly></textarea>
+        </div>
+      </div>
     </div>
-    <img id="thumb" class="thumb" alt="">
+  </section>
+
+  <section id="history" class="card hidden">
+    <div class="step">최근 작업</div>
+    <ul id="history-list" class="history"></ul>
   </section>
 </main>
 
-<footer>이 프로그램은 내 컴퓨터에서 실행됩니다. 사진과 영상은 외부로 전송되지 않습니다 (Claude AI 사용 시 작은 미리보기 이미지만 전송).</footer>
+<dialog id="settings">
+  <form method="dialog" class="dlg">
+    <h2>설정</h2>
+    <label class="opt">유튜브 API 키 (YouTube Data API v3)
+      <input id="set-yt" type="password" autocomplete="off" placeholder="AIza...">
+      <small id="set-yt-now" class="muted"></small>
+    </label>
+    <details>
+      <summary class="muted">키 만드는 법 · 안전하게 쓰는 법</summary>
+      <ol class="help">
+        <li><a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">Google Cloud 콘솔</a>에서 "YouTube Data API v3"를 <b>사용 설정</b></li>
+        <li>[API 및 서비스] → [사용자 인증 정보] → [API 키 만들기]</li>
+        <li>키 설정에서 <b>API 제한사항 → YouTube Data API v3만 허용</b>으로 제한하면 안전합니다</li>
+        <li>하루 무료 사용량으로 영상 약 40번 분석할 수 있습니다 (같은 주제는 3일간 저장된 결과 사용)</li>
+      </ol>
+    </details>
+    <label class="opt">Claude API 키 (선택: 사진을 보고 제목·자막·챕터 이름을 더 똑똑하게)
+      <input id="set-claude" type="password" autocomplete="off" placeholder="sk-ant-...">
+      <small id="set-claude-now" class="muted"></small>
+    </label>
+    <p class="muted small-text">키는 이 컴퓨터의 프로그램 폴더 안 <code>.env</code> 파일에만 저장됩니다 (Git에 올라가지 않음).</p>
+    <p id="set-msg" class="ok hidden"></p>
+    <div class="row gap end">
+      <button id="set-save" class="btn primary" value="default">저장</button>
+      <button class="btn ghost" value="cancel">닫기</button>
+    </div>
+  </form>
+</dialog>
+
+<footer>이 프로그램은 내 컴퓨터에서 실행됩니다. 사진과 영상은 외부로 전송되지 않습니다 (Claude 사용 시 작은 미리보기만, 유튜브 API에는 검색어만 전송).</footer>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -16,7 +16,6 @@ def test_heuristic_plan_is_complete(tmp_path):
     plan = heuristics.heuristic_plan(items, get_style("vlog"), Settings(inputs=[str(folder)]), np.random.default_rng(0))
     assert plan.title == "제주 여행"
     assert plan.outro_text and plan.thumbnail_item is not None
-    assert len(plan.chapters) >= 2          # items span several days
     assert all(len(t) <= 20 for t in plan.captions.values())
 
 

@@ -155,8 +155,9 @@ def limiter(x: np.ndarray, ceiling_db: float = -1.0, lookahead: float = 0.004, r
     """Look-ahead brickwall-style peak limiter (no overshoot above the ceiling on sample peaks)."""
     x = as_stereo(x)
     ceiling = db_to_gain(ceiling_db)
-    peak = np.abs(x).max(axis=1)
-    req = np.minimum(1.0, ceiling / np.maximum(peak, 1e-9))
+    peak = np.maximum(np.abs(x[:, 0]), np.abs(x[:, 1]))
+    req = np.minimum(np.float32(1.0), np.float32(ceiling) / np.maximum(peak, np.float32(1e-9)))
+    del peak
     la = max(1, int(lookahead * sr))
     g = minimum_filter1d(req, size=2 * la + 1, mode="nearest")
     g = uniform_filter1d(g, size=la, mode="nearest")
@@ -165,8 +166,9 @@ def limiter(x: np.ndarray, ceiling_db: float = -1.0, lookahead: float = 0.004, r
         pole = np.exp(-1 / (release * sr))
         smooth, _ = signal.lfilter([1 - pole], [1, -pole], g, zi=[g[0] * pole])
         g = np.minimum(g, smooth)
-    y = x * g[:, None].astype(np.float32)
-    return np.clip(y, -ceiling, ceiling).astype(np.float32)
+    y = x * g.astype(np.float32)[:, None]
+    np.clip(y, -ceiling, ceiling, out=y)
+    return y.astype(np.float32, copy=False)
 
 
 # --------------------------------------------------------------------------- loudness
@@ -175,23 +177,39 @@ _K1 = ([1.53512485958697, -2.69169618940638, 1.19839281085285], [1.0, -1.6906592
 _K2 = ([1.0, -2.0, 1.0], [1.0, -1.99004745483398, 0.99007225036621])
 
 
-def integrated_lufs(x: np.ndarray, sr: int = SR) -> float:
-    """Integrated loudness per ITU-R BS.1770-4 (48 kHz coefficients; other rates are resampled)."""
-    x = as_stereo(x).astype(np.float64)
+def integrated_lufs(x: np.ndarray, sr: int = SR, chunk_seconds: float = 10.0) -> float:
+    """Integrated loudness per ITU-R BS.1770-4 (48 kHz coefficients; other rates are resampled).
+
+    The K-weighting filters run in chunks with carried filter state, and only 100 ms energy sums are
+    kept, so a 10-minute mix needs a few MB instead of several GB of float64 temporaries.
+    """
+    x = as_stereo(x)
     if sr != 48000:
-        x = signal.resample_poly(x, 48000, sr, axis=0)
+        x = signal.resample_poly(x, 48000, sr, axis=0).astype(np.float32)
         sr = 48000
-    y = signal.lfilter(*_K1, x, axis=0)
-    y = signal.lfilter(*_K2, y, axis=0)
-    block = int(0.4 * sr)
     hop = int(0.1 * sr)
-    if len(y) < block:
+    n = len(x)
+    if n < int(0.4 * sr):
+        y = signal.lfilter(*_K2, signal.lfilter(*_K1, x.astype(np.float64), axis=0), axis=0)
         ms = (y ** 2).mean(axis=0).sum()
         return float(-0.691 + 10 * np.log10(ms + 1e-12))
-    sq = y ** 2
-    csum = np.concatenate([np.zeros((1, 2)), np.cumsum(sq, axis=0)])
-    starts = np.arange(0, len(y) - block + 1, hop)
-    z = (csum[starts + block] - csum[starts]) / block
+    chunk = max(hop, int(chunk_seconds * sr) // hop * hop)
+    zi1 = np.zeros((2, 2))
+    zi2 = np.zeros((2, 2))
+    hop_energy = []
+    for i in range(0, n, chunk):
+        seg = x[i:i + chunk].astype(np.float64)
+        y, zi1 = signal.lfilter(*_K1, seg, axis=0, zi=zi1)
+        y, zi2 = signal.lfilter(*_K2, y, axis=0, zi=zi2)
+        m = len(y) // hop
+        if m:
+            hop_energy.append((y[: m * hop] ** 2).reshape(m, hop, 2).sum(axis=1))
+    e = np.concatenate(hop_energy) if hop_energy else np.zeros((0, 2))
+    if len(e) < 4:
+        return -70.0
+    # 400 ms blocks with 75 % overlap = sums of 4 consecutive 100 ms hops
+    c = np.concatenate([np.zeros((1, 2)), np.cumsum(e, axis=0)])
+    z = (c[4:] - c[:-4]) / (4 * hop)
     zsum = z.sum(axis=1)
     loud = -0.691 + 10 * np.log10(zsum + 1e-12)
     gated = zsum[loud > -70]
@@ -209,7 +227,7 @@ def normalize_loudness(x: np.ndarray, target_lufs: float = -14.0, ceiling_db: fl
         cur = integrated_lufs(y, sr)
         if cur <= -69:
             return y
-        y = limiter(y * db_to_gain(target_lufs - cur), ceiling_db, sr=sr)
+        y = limiter(y * np.float32(db_to_gain(target_lufs - cur)), ceiling_db, sr=sr)
     return y
 
 

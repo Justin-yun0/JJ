@@ -1,7 +1,6 @@
 """Frame compositor and (parallel) video renderer."""
 from __future__ import annotations
 
-import math
 import multiprocessing as mp
 import os
 import time
@@ -43,7 +42,8 @@ class Renderer:
             if lut is None:
                 lut = clip_lut(clip.grade, self.tl.grade)
                 self.luts[clip.id] = lut
-            src = make_source(clip, self.W, self.H, self.fps, lut)
+            src = make_source(clip, self.W, self.H, self.fps, lut,
+                              lambda g: clip_lut(g, self.tl.grade) if g else None)
             self.sources[clip.id] = src
         return src
 
@@ -192,7 +192,9 @@ def render_video(tl: Timeline, style: Style, out_path: str, workdir: str, enc: d
     n = tl.n_frames
     cpu = os.cpu_count() or 2
     if workers <= 0:
-        workers = max(1, min(4, cpu // 2 if cpu >= 4 else 1))
+        # compositing is the bottleneck with the "veryfast" encoder: one process per core but one,
+        # capped to keep memory reasonable (each process holds its own decoders and canvases)
+        workers = max(1, min(6, cpu - 1)) if cpu >= 3 else 1
     workers = max(1, min(workers, n // 90 or 1))
     t0 = time.time()
     if workers > 1:

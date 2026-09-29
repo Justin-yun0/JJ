@@ -28,6 +28,8 @@ def clip_lut(stats: dict, grade: dict) -> np.ndarray:
     gamma = 1.0
     if 0.03 < luma < 0.97:
         gamma = np.clip(np.log(0.46) / np.log(luma), 0.72, 1.38) ** grade.get("exposure_normalize", 0.6)
+    # creative exposure (+ brighter / - darker), applied as a gamma so highlights never clip
+    gamma *= float(np.clip(1.0 - 1.6 * grade.get("exposure", 0.0), 0.6, 1.5))
     # white balance: partial gray-world
     gray = mean.mean()
     gains = np.clip((gray / np.maximum(mean, 1e-3)) ** grade.get("wb_normalize", 0.35), 0.9, 1.1)
@@ -62,7 +64,7 @@ def apply_lut(frame: np.ndarray, lut: np.ndarray) -> np.ndarray:
 
 
 class Look:
-    """Frame-level finishing: saturation, vignette, grain, letterbox."""
+    """Frame-level finishing: saturation, halation, camcorder, vignette, grain, letterbox."""
 
     def __init__(self, grade: dict, width: int, height: int, seed: int = 0):
         self.w, self.h = width, height
@@ -70,6 +72,14 @@ class Look:
         self.vignette = float(grade.get("vignette", 0.0))
         self.grain = float(grade.get("grain", 0.0))
         self.letterbox = float(grade.get("letterbox", 0.0))
+        self.halation = float(grade.get("halation", 0.0))
+        self.camcorder = float(grade.get("camcorder", 0.0))
+        self._scan = None
+        if self.camcorder > 0:
+            rows = np.ones((height, 1, 1), np.float32)
+            period = max(2, int(round(height / 360)))
+            rows[::period] = 1 - 0.09 * self.camcorder
+            self._scan = np.ascontiguousarray(np.broadcast_to(rows * 255, (height, width, 3)).astype(np.uint8))
         self._vig = None
         if self.vignette > 0:
             yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
@@ -92,10 +102,45 @@ class Look:
         if self.letterbox and width / height >= 1.3 and width / height < self.letterbox:
             self.bar = int(round((height - width / self.letterbox) / 2))
 
+    def _halation(self, frame: np.ndarray) -> np.ndarray:
+        h, w = frame.shape[:2]
+        small = cv2.resize(frame, (max(8, w // 8), max(8, h // 8)), interpolation=cv2.INTER_AREA)
+        luma = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+        glow = np.clip((luma - 0.68) / 0.32, 0, 1) ** 1.5
+        glow = cv2.GaussianBlur(glow, (0, 0), max(2.0, w / 8 * 0.012))
+        tint = np.stack([glow * 255, glow * 110, glow * 60], axis=-1) * (0.55 * self.halation)
+        tint = cv2.resize(np.clip(tint, 0, 255).astype(np.uint8), (w, h), interpolation=cv2.INTER_LINEAR)
+        return cv2.add(frame, tint)
+
+    def _camcorder(self, frame: np.ndarray) -> np.ndarray:
+        h, w = frame.shape[:2]
+        k = self.camcorder
+        # DV-era resolution: a little soft
+        s = 1 - 0.38 * k
+        small = cv2.resize(frame, (max(16, int(w * s)), max(16, int(h * s))), interpolation=cv2.INTER_AREA)
+        frame = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+        # chroma bleed: colour smeared and shifted to the right
+        ycc = cv2.cvtColor(frame, cv2.COLOR_RGB2YCrCb)
+        bw = max(3, int(w * 0.006 * k)) | 1
+        sh = max(1, int(w * 0.0025 * k))
+        for c in (1, 2):
+            ch = cv2.blur(ycc[:, :, c], (bw, 1))
+            ycc[:, sh:, c] = ch[:, :-sh]
+        frame = cv2.cvtColor(ycc, cv2.COLOR_YCrCb2RGB)
+        if self._scan is not None:
+            frame = cv2.multiply(frame, self._scan, scale=1 / 255.0)
+        return frame
+
     def apply(self, frame: np.ndarray, index: int) -> np.ndarray:
-        if abs(self.sat - 1.0) > 1e-3:
+        if self.sat <= 0.01:
+            frame = cv2.cvtColor(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
+        elif abs(self.sat - 1.0) > 1e-3:
             gray = cv2.cvtColor(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
             frame = cv2.addWeighted(frame, self.sat, gray, 1.0 - self.sat, 0)
+        if self.halation > 0.01:
+            frame = self._halation(frame)
+        if self.camcorder > 0.01:
+            frame = self._camcorder(frame)
         if self._vig is not None:
             frame = cv2.multiply(frame, self._vig, scale=1 / 255.0)
         if self._grains:

@@ -5,8 +5,6 @@ venv/
 *.egg-info/
 .pytest_cache/
 workspace/
-/server_data/
-/data/
 .env
 aivideo_*/
 *.tmp.wav
