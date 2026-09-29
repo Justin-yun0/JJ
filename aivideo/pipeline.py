@@ -224,8 +224,10 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         if settings.thumbnail:
             thumb_item = next((i for i in items if i.id == plan.thumbnail_item), None) or max(items, key=lambda i: i.score)
             try:
+                from .render.thumbnail import THUMB_SIZES
+
                 res.thumbnail = make_thumbnail(thumb_item, plan.thumbnail_text or plan.title, style,
-                                               str(stem) + "_thumbnail.jpg")
+                                               str(stem) + "_thumbnail.jpg", size=THUMB_SIZES.get(aspect, (1280, 720)))
             except Exception as exc:
                 log.warning("썸네일 생성 실패: %s", exc)
         lang = "ko" if settings.lang.startswith("ko") else "en"

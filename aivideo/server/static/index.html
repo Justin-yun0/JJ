@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0f13">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="AI 영상">
+<meta name="description" content="사진과 영상을 고르면 AI가 인트로·자막·음악까지 넣어 영상을 만들어 줍니다.">
+<title>JJ AI 영상</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icons/favicon.png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="boot" class="boot"><div class="logo big">JJ</div></div>
+
+<!-- ============ 로그인 ============ -->
+<section id="v-login" class="auth hidden">
+  <div class="auth-card">
+    <div class="logo big">JJ</div>
+    <h1>AI 영상</h1>
+    <p class="muted">사진만 고르면 AI가 영상을 만들어 드려요</p>
+    <form id="f-login" autocomplete="on">
+      <input name="username" placeholder="아이디" autocomplete="username" autocapitalize="off" required>
+      <input name="password" type="password" placeholder="비밀번호" autocomplete="current-password" required>
+      <label class="check"><input name="remember" type="checkbox" checked> 로그인 유지</label>
+      <button class="primary wide" type="submit">로그인</button>
+    </form>
+    <button id="to-signup" class="link hidden" type="button">초대 코드로 가입하기</button>
+    <form id="f-signup" class="hidden" autocomplete="on">
+      <input name="code" placeholder="초대 코드" autocapitalize="off" required>
+      <input name="username" placeholder="사용할 아이디 (2자 이상)" autocomplete="username" autocapitalize="off" required>
+      <input name="password" type="password" placeholder="비밀번호 (8자 이상)" autocomplete="new-password" required>
+      <button class="primary wide" type="submit">가입하고 시작하기</button>
+      <button id="to-login" class="link" type="button">이미 계정이 있어요</button>
+    </form>
+  </div>
+</section>
+
+<!-- ============ 앱 ============ -->
+<div id="app" class="hidden">
+  <header class="top">
+    <div class="brand"><div class="logo">JJ</div><b id="top-title">영상 만들기</b></div>
+    <button id="install-btn" class="chip hidden" type="button">앱 설치</button>
+  </header>
+
+  <main>
+    <!-- 만들기 -->
+    <section id="v-create" class="view">
+      <div class="card">
+        <h2><span class="num">1</span>사진 · 영상 고르기</h2>
+        <label class="picker" id="picker">
+          <input id="pick" type="file" multiple accept="image/*,video/*">
+          <span class="plus">+</span>
+          <b>갤러리에서 고르기</b>
+          <small>여러 장을 한 번에 고를 수 있어요</small>
+        </label>
+        <div id="sel-summary" class="summary hidden"></div>
+        <div id="sel-grid" class="grid"></div>
+        <label id="add-more" class="add-more hidden">
+          <input id="pick-more" type="file" multiple accept="image/*,video/*"> + 더 추가
+        </label>
+      </div>
+
+      <div class="card">
+        <h2><span class="num">2</span>어디에 올릴 영상인가요?</h2>
+        <div class="chips" id="aspect">
+          <button type="button" data-v="9:16" class="sel">쇼츠 · 릴스 · 틱톡<small>세로 9:16</small></button>
+          <button type="button" data-v="16:9">유튜브<small>가로 16:9</small></button>
+          <button type="button" data-v="4:5">인스타 피드<small>4:5</small></button>
+          <button type="button" data-v="1:1">정사각형<small>1:1</small></button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span class="num">3</span>분위기</h2>
+        <div class="styles" id="styles"></div>
+      </div>
+
+      <details class="card more">
+        <summary><h2><span class="num">+</span>세부 설정 <small class="muted">(선택)</small></h2></summary>
+        <label class="field">제목<input id="title" maxlength="40" placeholder="비워두면 AI가 지어요"></label>
+        <div class="field">길이
+          <div class="chips small" id="duration">
+            <button type="button" data-v="auto" class="sel">자동</button>
+            <button type="button" data-v="15">15초</button>
+            <button type="button" data-v="30">30초</button>
+            <button type="button" data-v="60">1분</button>
+            <button type="button" data-v="180">3분</button>
+          </div>
+        </div>
+        <div class="field">배경음악
+          <div class="chips small" id="music">
+            <button type="button" data-v="auto" class="sel">AI 작곡</button>
+            <button type="button" data-v="file">내 음악</button>
+            <button type="button" data-v="none">없음</button>
+          </div>
+          <select id="genre">
+            <option value="auto">장르: 분위기에 맞게 자동</option>
+            <option value="edm">EDM · 신나는</option>
+            <option value="pop">팝 · 경쾌한</option>
+            <option value="acoustic">어쿠스틱 · 휘파람</option>
+            <option value="cinematic">시네마틱 · 웅장한</option>
+            <option value="piano">피아노 · 감성</option>
+            <option value="lofi">로파이 · 잔잔한</option>
+          </select>
+          <label id="music-pick" class="add-more hidden"><input id="music-file" type="file" accept="audio/*"> 음악 파일 고르기</label>
+          <div id="music-name" class="muted small"></div>
+        </div>
+        <div class="toggles">
+          <label><input type="checkbox" id="t-captions" checked><span>자막</span></label>
+          <label><input type="checkbox" id="t-intro" checked><span>인트로</span></label>
+          <label><input type="checkbox" id="t-outro" checked><span>엔딩</span></label>
+          <label><input type="checkbox" id="t-sfx" checked><span>효과음</span></label>
+          <label><input type="checkbox" id="t-fast"><span>빠른 미리보기 화질</span></label>
+          <label><input type="checkbox" id="t-shrink" checked><span>사진 용량 줄여 빠르게 올리기</span></label>
+        </div>
+      </details>
+      <div class="cta-space"></div>
+    </section>
+
+    <!-- 진행 -->
+    <section id="v-progress" class="view hidden">
+      <div class="card center">
+        <div class="ring"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" class="bg"/><circle cx="60" cy="60" r="52" class="fg" id="ring-fg"/></svg><b id="p-pct">0%</b></div>
+        <h2 id="p-title">올리는 중</h2>
+        <p id="p-msg" class="muted"></p>
+        <p id="p-eta" class="muted small"></p>
+        <ol class="stages" id="p-stages"></ol>
+        <p class="hint" id="p-hint">화면을 켜 둔 채로 기다려 주세요. 올리기가 끝나면 앱을 닫아도 서버에서 계속 만들어요.</p>
+        <div class="row">
+          <button id="p-bg" class="ghost hidden" type="button">내 영상으로 가기</button>
+          <button id="p-cancel" class="ghost danger" type="button">취소</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 내 영상 -->
+    <section id="v-videos" class="view hidden">
+      <div id="list" class="list"></div>
+      <div id="list-empty" class="empty hidden">
+        <div class="logo big">JJ</div>
+        <p>아직 만든 영상이 없어요</p>
+        <button class="primary" type="button" data-go="create">첫 영상 만들기</button>
+      </div>
+    </section>
+
+    <!-- 영상 상세 -->
+    <section id="v-detail" class="view hidden">
+      <button class="back" type="button" data-go="videos">‹ 내 영상</button>
+      <div id="d-body"></div>
+    </section>
+
+    <!-- 설정 -->
+    <section id="v-settings" class="view hidden">
+      <div class="card">
+        <h2>내 계정</h2>
+        <p><b id="s-user"></b> <span id="s-role" class="badge"></span></p>
+        <form id="f-password" class="stack">
+          <input name="current" type="password" placeholder="현재 비밀번호" autocomplete="current-password" required>
+          <input name="new" type="password" placeholder="새 비밀번호 (8자 이상)" autocomplete="new-password" required>
+          <button type="submit">비밀번호 바꾸기</button>
+        </form>
+        <button id="logout" class="ghost wide" type="button">로그아웃</button>
+      </div>
+      <div class="card">
+        <h2>휴대폰에 앱으로 설치</h2>
+        <p class="muted small" id="install-help"></p>
+        <button id="install-btn2" class="primary wide hidden" type="button">앱 설치하기</button>
+      </div>
+      <div class="card">
+        <h2>안내</h2>
+        <ul class="info" id="s-info"></ul>
+      </div>
+      <div id="admin" class="hidden">
+        <div class="card">
+          <h2>서버 상태 <small class="muted">관리자</small></h2>
+          <ul class="info" id="a-status"></ul>
+          <button id="a-cleanup" type="button" class="wide">지금 정리하기</button>
+        </div>
+        <div class="card">
+          <h2>사용자</h2>
+          <div id="a-users" class="users"></div>
+          <form id="f-adduser" class="stack">
+            <input name="username" placeholder="새 아이디" autocapitalize="off" required>
+            <input name="password" type="password" placeholder="비밀번호 (8자 이상)" autocomplete="new-password" required>
+            <label class="check"><input name="is_admin" type="checkbox"> 관리자</label>
+            <button type="submit">사용자 추가</button>
+          </form>
+        </div>
+      </div>
+      <p class="muted small center" id="s-version"></p>
+    </section>
+  </main>
+
+  <div id="cta" class="cta"><button id="go" class="primary wide" type="button" disabled>영상 만들기</button></div>
+
+  <nav class="tabs">
+    <button type="button" data-go="create" class="on"><i class="ic ic-plus"></i>만들기</button>
+    <button type="button" data-go="videos"><i class="ic ic-film"></i>내 영상<em id="tab-badge" class="hidden"></em></button>
+    <button type="button" data-go="settings"><i class="ic ic-gear"></i>설정</button>
+  </nav>
+</div>
+
+<div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <div class="sheet-body">
+    <h2>다른 분위기로 다시 만들기</h2>
+    <p class="muted small">같은 사진·영상으로 새로 편집해요. 다시 올릴 필요 없어요.</p>
+    <div class="styles" id="sheet-styles"></div>
+    <div class="chips small" id="sheet-aspect">
+      <button type="button" data-v="9:16">세로 9:16</button>
+      <button type="button" data-v="16:9">가로 16:9</button>
+      <button type="button" data-v="4:5">4:5</button>
+      <button type="button" data-v="1:1">1:1</button>
+    </div>
+    <div class="row">
+      <button id="sheet-close" class="ghost" type="button">닫기</button>
+      <button id="sheet-go" class="primary" type="button">다시 만들기</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

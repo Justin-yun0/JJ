@@ -1,0 +1,13 @@
+.git
+.venv
+venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+workspace
+server_data
+data
+tests
+*.mp4
+*.mov
+.env

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import __version__
 
-SUBCOMMANDS = {"make", "web", "music", "learn", "styles", "doctor"}
+SUBCOMMANDS = {"make", "web", "serve", "user", "music", "learn", "styles", "doctor"}
 
 
 def _bar(p: float, stage: str, msg: str, start=[time.time()]):
@@ -63,6 +63,56 @@ def cmd_web(a) -> int:
 
     run(host=a.host, port=a.port, open_browser=not a.no_browser)
     return 0
+
+
+def cmd_serve(a) -> int:
+    from .server.app import serve
+
+    serve(host=a.host, port=a.port, threads=a.threads)
+    return 0
+
+
+def cmd_user(a) -> int:
+    import getpass
+
+    from .server import auth
+    from .server.config import load_config
+    from .server.db import DB
+
+    db = DB(load_config().db_path)
+    if a.action == "list":
+        for u in db.users():
+            print(f"{u['username']:<20} {'관리자' if u['is_admin'] else '사용자'}  영상 {u['jobs']}개")
+        return 0
+    if not a.name:
+        print("아이디를 입력하세요: python -m aivideo user add <아이디>")
+        return 1
+    user = db.user_by_name(a.name)
+    if a.action == "delete":
+        if not user:
+            print("없는 아이디입니다.")
+            return 1
+        db.delete_user(user["id"])
+        print(f"삭제했습니다: {a.name} (서버의 자동 정리가 남은 파일을 지웁니다)")
+        return 0
+    password = a.password or getpass.getpass("비밀번호 (8자 이상): ")
+    err = auth.validate_password(password)
+    if a.action == "add":
+        err = err or auth.validate_username(a.name) or ("이미 있는 아이디입니다." if user else None)
+        if err:
+            print(err)
+            return 1
+        db.create_user(a.name, auth.hash_password(password), a.admin)
+        print(f"만들었습니다: {a.name}{' (관리자)' if a.admin else ''}")
+        return 0
+    if a.action == "passwd":
+        if not user or err:
+            print(err or "없는 아이디입니다.")
+            return 1
+        db.set_password(user["id"], auth.hash_password(password))
+        print(f"비밀번호를 바꿨습니다: {a.name}")
+        return 0
+    return 1
 
 
 def cmd_music(a) -> int:
@@ -176,6 +226,19 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--port", type=int, default=7860)
     w.add_argument("--no-browser", action="store_true")
     w.set_defaults(func=cmd_web)
+
+    sv = sub.add_parser("serve", help="서버 실행 (로그인 · 모바일 앱 · 자동 정리)")
+    sv.add_argument("--host", default=os.environ.get("AIVIDEO_HOST", "0.0.0.0"))
+    sv.add_argument("--port", type=int, default=int(os.environ.get("AIVIDEO_PORT", "7860")))
+    sv.add_argument("--threads", type=int, default=16)
+    sv.set_defaults(func=cmd_serve)
+
+    us = sub.add_parser("user", help="서버 계정 관리")
+    us.add_argument("action", choices=["add", "list", "delete", "passwd"])
+    us.add_argument("name", nargs="?")
+    us.add_argument("--password", help="생략하면 입력 창이 나옵니다")
+    us.add_argument("--admin", action="store_true", help="관리자 권한")
+    us.set_defaults(func=cmd_user)
 
     mu = sub.add_parser("music", help="AI 배경음악만 작곡")
     mu.add_argument("-o", "--output", default="ai_music.wav")

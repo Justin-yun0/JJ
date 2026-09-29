@@ -20,6 +20,7 @@ from ..utils import CACHE_DIR, log
 
 _MODEL = None
 _BACKEND = None
+_MODEL_FAILED_UNTIL = 0.0   # after a failed model download, skip speech recognition for a while
 
 HALLUCINATIONS = [
     "시청해주셔서 감사합니다", "구독과 좋아요", "구독 좋아요", "자막 제공", "MBC 뉴스", "KBS 뉴스", "영상편집",
@@ -46,16 +47,24 @@ def backend() -> str | None:
 
 
 def _model(size: str):
-    global _MODEL
+    global _MODEL, _MODEL_FAILED_UNTIL
     if _MODEL is None:
-        if backend() == "faster_whisper":
-            from faster_whisper import WhisperModel
+        import time
 
-            _MODEL = WhisperModel(size, device="auto", compute_type="int8")
-        else:
-            import whisper
+        if time.time() < _MODEL_FAILED_UNTIL:
+            raise RuntimeError("음성 인식 모델을 불러오지 못했습니다 (잠시 뒤 다시 시도)")
+        try:
+            if backend() == "faster_whisper":
+                from faster_whisper import WhisperModel
 
-            _MODEL = whisper.load_model(size)
+                _MODEL = WhisperModel(size, device="auto", compute_type="int8")
+            else:
+                import whisper
+
+                _MODEL = whisper.load_model(size)
+        except Exception:
+            _MODEL_FAILED_UNTIL = time.time() + 600
+            raise
     return _MODEL
 
 

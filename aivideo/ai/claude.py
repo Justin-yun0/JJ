@@ -74,7 +74,10 @@ def available() -> bool:
     if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN") or os.environ.get("ANTHROPIC_PROFILE"):
         return True
     # `ant auth login` stores a profile the SDK picks up automatically
-    return (Path.home() / ".config" / "anthropic").is_dir()
+    try:
+        return (Path.home() / ".config" / "anthropic").is_dir()
+    except (OSError, RuntimeError):     # unreadable or undefined home directory
+        return False
 
 
 def _jpeg_b64(rgb: np.ndarray, max_side: int = 384) -> str:
