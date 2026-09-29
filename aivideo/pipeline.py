@@ -221,7 +221,7 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         # 1. ingest ---------------------------------------------------------------
         prog("ingest", 0.0)
         visual, audio_files = scan_inputs(settings.inputs)
-        if settings.music == "auto" and audio_files:
+        if settings.music == "auto" and audio_files and settings.folder_music:
             settings.music = str(audio_files[0])
             log.info("입력 폴더의 음악을 사용합니다: %s", audio_files[0].name)
         items = ingest(visual)
@@ -234,12 +234,24 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         analyze_items(items, prog.stage("analyze"))
         items = remove_duplicates(items)
         # 3. speech ----------------------------------------------------------------
+        speech_note = ""
         if settings.transcribe and settings.captions in ("auto", "speech"):
-            if transcribe.backend():
-                transcribe.transcribe_items(items, settings.whisper_model,
-                                            None if settings.lang == "auto" else settings.lang, prog.stage("speech"))
-            elif any(i.kind == "video" and i.has_audio for i in items):
-                log.info("음성 자막: faster-whisper 미설치 (pip install faster-whisper) - 스토리 자막만 생성합니다.")
+            has_voice_media = any(i.kind == "video" and i.has_audio for i in items)
+            try:
+                if transcribe.backend():
+                    transcribe.transcribe_items(items, settings.whisper_model,
+                                                None if settings.lang == "auto" else settings.lang,
+                                                prog.stage("speech"))
+                elif has_voice_media:
+                    speech_note = transcribe.backend_error() or ""
+                    log.info("음성 자막: faster-whisper를 쓸 수 없어 스토리 자막만 만듭니다.")
+            except Exception as exc:  # speech captions are optional: never lose the video over them
+                log.warning("음성 인식을 건너뜁니다: %s", exc)
+                speech_note = f"음성 인식을 건너뛰었습니다: {exc}"
+                for i in items:
+                    i.speech, i.speech_ratio = [], 0.0
+            if speech_note and has_voice_media:
+                speech_note = "음성 자막 없이 만들었습니다 - " + speech_note
         prog("speech", 1.0)
         # 4. learn from top YouTube videos -------------------------------------------
         topic = (settings.youtube_topic or (interp.topic if interp else "")).strip()
@@ -284,6 +296,8 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         prog("edit", 1.0)
         tl.meta.update({"style": style.name, "aspect": aspect, "seed": seed, "plan_source": plan.source})
         # 8. render -----------------------------------------------------------------
+        prog("render", 0.0, "영상 렌더링 준비 중 (GPU 디코딩 확인)")
+        ffmpeg.prepare_hw_decode(sorted({c.path for c in tl.clips if c.kind == "video"}))
         silent = str(work / "video.mp4")
         render_video(tl, style, silent, str(work), settings.encoder(), settings.workers, lang, prog.stage("render"))
         # 9. audio -------------------------------------------------------------------
@@ -298,7 +312,8 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         stem = out_path.with_suffix("")
         res = Result(video=str(out_path), duration=tl.duration, title=plan.title, style=style.name,
                      plan_source=plan.source, music=(music.genre if music else "none"), learned=learned,
-                     notes=list(tl.meta.get("notes", [])), chapters=list(tl.chapters))
+                     notes=list(tl.meta.get("notes", [])) + ([speech_note] if speech_note else []),
+                     chapters=list(tl.chapters))
         if interp is not None:
             res.request = interp.to_dict()
         res.srt = _write_srt(tl, str(stem) + ".srt")

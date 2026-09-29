@@ -191,3 +191,24 @@ footer { text-align: center; color: var(--muted); font-size: 12px; padding: 16px
 /* grid children must be allowed to shrink so horizontal pickers scroll instead of widening the page */
 main > *, #create > *, .card > *, details > * { min-width: 0; }
 .picker { max-width: 100%; }
+
+/* local folders (read in place) */
+.local-pick { display: grid; gap: 8px; margin-bottom: 12px; }
+.local-pick p { margin: 0; line-height: 1.55; }
+.row.wrap { flex-wrap: wrap; }
+.small { font-size: 13px; }
+.center { text-align: center; }
+.path-row { margin-bottom: 12px; }
+.path-row input { min-width: 0; }
+.local-list { display: grid; gap: 8px; margin-bottom: 14px; }
+.src { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: start;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.src .ico { font-size: 22px; line-height: 1.2; }
+.src b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src .path { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src .counts { font-size: 13px; margin-top: 2px; }
+.src .chaps { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.src .chaps span { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.local-total { font-size: 13px; color: var(--muted); }
+.up-bar { height: 6px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line); overflow: hidden; margin-top: 10px; }
+.up-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }

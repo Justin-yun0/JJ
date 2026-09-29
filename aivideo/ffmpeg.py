@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import wave
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,13 +36,20 @@ TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tone
            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
 
 
-@functools.lru_cache(maxsize=1)
-def has_filter(name: str) -> bool:
+@functools.lru_cache(maxsize=4)
+def _listing(kind: str) -> str:
     try:
-        out = run(["-filters"], check=False).stdout.decode("utf-8", "replace")
+        return run([kind], check=False).stdout.decode("utf-8", "replace")
     except Exception:
-        return False
-    return re.search(rf"\s{re.escape(name)}\s", out) is not None
+        return ""
+
+
+def has_filter(name: str) -> bool:
+    return re.search(rf"\s{re.escape(name)}\s", _listing("-filters")) is not None
+
+
+def has_encoder(name: str) -> bool:
+    return re.search(rf"\s{re.escape(name)}\s", _listing("-encoders")) is not None
 
 
 @functools.lru_cache(maxsize=1)
@@ -230,63 +238,224 @@ def probe(path: str) -> ProbeInfo:
     return info or _probe_ffmpeg(path)
 
 
+# --------------------------------------------------------------------------- GPU decoding
+
+# Phones film 4K HEVC (often HDR): decoding it is most of a render's work. When this PC's graphics chip
+# can decode a codec (checked once per codec against the normal CPU decode), render readers use it.
+_HW_ENV = "AIVIDEO_HWDEC"          # codec keys proven on this PC; inherited by the render worker processes
+_HW_CODECS = {"hevc", "h264", "vp9", "av1"}
+_HW_TESTED: dict[str, bool] = {}
+_HW_BROKEN = False                 # a GPU decode failed mid-render: CPU for the rest of this process
+HWACCEL_ARGS = ["-hwaccel", "auto"]
+
+
+def _hw_key(info: ProbeInfo) -> str:
+    return f"{info.video_codec}:{'hdr' if info.hdr else 'sdr'}"
+
+
+def _hw_candidate(info: ProbeInfo) -> bool:
+    return info.video_codec in _HW_CODECS and info.width * info.height >= 1700_000
+
+
+def hw_decode_enabled(info: ProbeInfo) -> bool:
+    if _HW_BROKEN or not _hw_candidate(info):
+        return False
+    return _hw_key(info) in os.environ.get(_HW_ENV, "").split(",")
+
+
+def _hw_selftest(path: str, info: ProbeInfo) -> bool:
+    """Decode a few frames on the GPU and on the CPU; the GPU is used only if it really ran and matches."""
+    t = f"{min(1.0, info.duration / 3):.3f}"
+    s = 320 / max(info.width, info.height)
+    w, h = max(2, int(info.width * s) // 2 * 2), max(2, int(info.height * s) // 2 * 2)
+    vf = f"scale={w}:{h}" + (f",{TONEMAP}" if info.hdr and hdr_tonemap_available() else "")
+
+    def grab(hw: bool):
+        args = [ffmpeg_exe(), "-hide_banner", "-nostdin", "-v", "verbose" if hw else "error", *(HWACCEL_ARGS if hw else []),
+                "-ss", t, "-i", str(path), "-frames:v", "4", "-an", "-sn", "-vf", vf,
+                "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45,
+                              creationflags=_NO_WINDOW)
+
+    try:
+        hw = grab(True)
+        err = hw.stderr.decode("utf-8", "replace")
+        if hw.returncode != 0 or "hwaccel type" not in err or "Failed setup" in err or not hw.stdout:
+            return False
+        sw = grab(False)
+        n = min(len(hw.stdout), len(sw.stdout)) // (w * h * 3) * (w * h * 3)
+        if n == 0:
+            return False
+        a = np.frombuffer(hw.stdout[:n], np.uint8).astype(np.int16)
+        b = np.frombuffer(sw.stdout[:n], np.uint8).astype(np.int16)
+        diff = float(np.abs(a - b).mean())
+        log.debug("GPU decode test %s: diff %.2f", _hw_key(info), diff)
+        return bool(diff < 4.0)
+    except Exception as exc:  # timeouts, missing drivers ... -> CPU decoding
+        log.debug("GPU decode test failed: %s", exc)
+        return False
+
+
+def _hw_memory_path() -> Path:
+    from .utils import CACHE_DIR
+
+    return CACHE_DIR / "gpu_decode.json"
+
+
+def _hw_memory() -> dict:
+    try:
+        return json.loads(_hw_memory_path().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _hw_remember(key: str, ok: bool) -> None:
+    """Test results are kept for two weeks (per ffmpeg build), so the check costs nothing on later videos."""
+    try:
+        mem = _hw_memory()
+        mem[f"{ffmpeg_exe()}|{key}"] = [bool(ok), time.time()]
+        path = _hw_memory_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"gpu_decode.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(mem), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def prepare_hw_decode(paths) -> list[str]:
+    """Test GPU decoding once per codec used by the edit; the result is shared with render workers
+    through the environment. AIVIDEO_HWACCEL=off forces CPU decoding."""
+    if os.environ.get("AIVIDEO_HWACCEL", "auto").strip().lower() in ("0", "off", "no", "false", "cpu"):
+        os.environ[_HW_ENV] = ""
+        return []
+    mem = _hw_memory()
+    for p in paths:
+        try:
+            info = probe(str(p))
+        except Exception:
+            continue
+        key = _hw_key(info)
+        if not _hw_candidate(info):
+            continue
+        known = mem.get(f"{ffmpeg_exe()}|{key}")
+        if known and time.time() - float(known[1]) < 14 * 86400:
+            _HW_TESTED[key] = bool(known[0])          # includes "failed during a render" from a worker process
+        elif key not in _HW_TESTED:
+            _HW_TESTED[key] = _hw_selftest(str(p), info)
+            _hw_remember(key, _HW_TESTED[key])
+    enabled = sorted(k for k, v in _HW_TESTED.items() if v)
+    os.environ[_HW_ENV] = ",".join(enabled)
+    if enabled:
+        log.info("GPU 영상 디코딩 사용: %s", ", ".join(enabled))
+    return enabled
+
+
 # --------------------------------------------------------------------------- video decode
 
 class FrameReader:
     """Streams RGB frames of a video segment at a fixed output frame rate.
 
     Cropping/scaling happen inside ffmpeg (fast, multi-threaded); a background thread keeps a
-    small queue of decoded frames so decoding overlaps with compositing.
+    small queue of decoded frames so decoding overlaps with compositing. Long segments of big
+    videos decode on the GPU when ``prepare_hw_decode`` proved it works; if the GPU decoder stops
+    early, the rest of the segment is read again on the CPU.
     """
 
     def __init__(self, path: str, start: float, fps: float, out_w: int, out_h: int,
                  crop: tuple[int, int, int, int] | None = None, speed: float = 1.0,
-                 duration: float | None = None, prefetch: int = 6):
+                 duration: float | None = None, prefetch: int = 6, fast_decode: bool = False,
+                 hw: bool | None = None, pix_fmt: str = "rgb24"):
+        self.path, self.start, self.fps, self.crop, self.speed = str(path), float(start), float(fps), crop, float(speed)
+        self.duration, self.prefetch, self.fast_decode = duration, prefetch, fast_decode
         self.w, self.h = int(out_w), int(out_h)
-        self.frame_bytes = self.w * self.h * 3
-        vf = []
-        info = probe(str(path))
-        if info.hdr and has_filter("zscale") and has_filter("tonemap"):
-            vf.append(TONEMAP)
-        if abs(speed - 1.0) > 1e-3:
-            vf.append(f"setpts=(PTS-STARTPTS)/{speed:.5f}")
-        vf.append(f"fps={fps:.5f}")
-        if crop:
-            x, y, cw, ch = crop
-            vf.append(f"crop={int(cw)}:{int(ch)}:{int(x)}:{int(y)}")
-        vf.append(f"scale={self.w}:{self.h}:flags=bicubic")
-        args = [ffmpeg_exe(), "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{max(0.0, start):.3f}"]
-        if duration is not None:
-            args += ["-t", f"{max(0.05, duration * speed + 0.25):.3f}"]
-        args += ["-i", str(path), "-an", "-sn", "-vf", ",".join(vf), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
-        self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     bufsize=self.frame_bytes * 2, creationflags=_NO_WINDOW)
-        self.queue: queue.Queue = queue.Queue(maxsize=prefetch)
+        self.pix_fmt = pix_fmt
+        self.channels = 4 if pix_fmt == "rgba" else 3
+        self.frame_bytes = self.w * self.h * self.channels
+        self.info = probe(self.path)
+        if hw is None:
+            hw = not fast_decode and (duration is None or duration >= 1.5)
+        self.hw = bool(hw) and hw_decode_enabled(self.info)
         self.index = -1
         self.last: np.ndarray | None = None
         self.done = False
-        self._thread = threading.Thread(target=self._pump, daemon=True)
+        self._produced = 0
+        self._spawn(self.start, duration)
+
+    def _spawn(self, start: float, duration: float | None):
+        vf = []
+        if abs(self.speed - 1.0) > 1e-3:
+            vf.append(f"setpts=(PTS-STARTPTS)/{self.speed:.5f}")
+        vf.append(f"fps={self.fps:.5f}")
+        if self.crop:
+            x, y, cw, ch = self.crop
+            vf.append(f"crop={int(cw)}:{int(ch)}:{int(x)}:{int(y)}")
+        vf.append(f"scale={self.w}:{self.h}:flags=bicubic")
+        if self.info.hdr and hdr_tonemap_available():
+            # tone-map after dropping frames and scaling down: the float HDR->SDR maths then runs on
+            # output-sized frames instead of every 4K source frame (iPhone HDR video: ~5x faster)
+            vf.append(TONEMAP)
+        args = [ffmpeg_exe(), "-hide_banner", "-nostdin", "-v", "error"]
+        if self.fast_decode:  # analysis only: skip the deblocking filter (invisible at thumbnail size)
+            args += ["-skip_loop_filter", "all"]
+        if self.hw:
+            args += HWACCEL_ARGS
+        args += ["-ss", f"{max(0.0, start):.3f}"]
+        if duration is not None:
+            args += ["-t", f"{max(0.05, duration * self.speed + 0.25):.3f}"]
+        args += ["-i", self.path, "-an", "-sn", "-vf", ",".join(vf), "-f", "rawvideo", "-pix_fmt", self.pix_fmt, "-"]
+        self._seg_start, self._seg_duration, self._produced = start, duration, 0
+        self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     bufsize=self.frame_bytes * 2, creationflags=_NO_WINDOW)
+        self.queue: queue.Queue = queue.Queue(maxsize=self.prefetch)
+        self._thread = threading.Thread(target=self._pump, args=(self.proc, self.queue), daemon=True)
         self._thread.start()
 
-    def _pump(self):
-        stdout = self.proc.stdout
+    def _pump(self, proc, q):
+        stdout = proc.stdout
         try:
             while True:
                 buf = stdout.read(self.frame_bytes)
                 if not buf or len(buf) < self.frame_bytes:
                     break
-                self.queue.put(np.frombuffer(buf, np.uint8).reshape(self.h, self.w, 3))
+                q.put(np.frombuffer(buf, np.uint8).reshape(self.h, self.w, self.channels))
         except (ValueError, OSError):
             pass
         finally:
-            self.queue.put(None)
+            q.put(None)
+
+    def _ended_early(self) -> bool:
+        try:
+            code = self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            code = -1
+        if code != 0:
+            return True
+        if self._seg_duration is None:
+            return False
+        expected = self._seg_duration * self.fps
+        more_source = self._seg_start + self._seg_duration * self.speed < self.info.duration - 0.3
+        return more_source and self._produced < expected - 3
 
     def _next(self) -> np.ndarray | None:
+        global _HW_BROKEN
         if self.done:
             return None
         item = self.queue.get()
         if item is None:
+            if self.hw and self._ended_early():
+                _HW_BROKEN = True
+                _hw_remember(_hw_key(self.info), False)
+                log.warning("GPU 디코딩이 중단되어 CPU로 이어서 읽습니다: %s", Path(self.path).name)
+                self.hw = False
+                consumed = self.index + 1
+                self._close_proc()
+                rest = None if self.duration is None else max(0.05, self.duration - consumed / self.fps)
+                self._spawn(self.start + consumed / self.fps * self.speed, rest)
+                return self._next()
             self.done = True
+            return None
+        self._produced += 1
         return item
 
     def frame(self, idx: int) -> np.ndarray:
@@ -298,10 +467,12 @@ class FrameReader:
             self.last = nxt
             self.index += 1
         if self.last is None:
-            self.last = np.zeros((self.h, self.w, 3), np.uint8)
+            self.last = np.zeros((self.h, self.w, self.channels), np.uint8)
+            if self.channels == 4:
+                self.last[..., 3] = 255
         return self.last
 
-    def close(self):
+    def _close_proc(self):
         try:
             self.proc.kill()
         except Exception:
@@ -312,6 +483,9 @@ class FrameReader:
             pass
         self.proc.wait()
 
+    def close(self):
+        self._close_proc()
+
 
 def grab_frame(path: str, t: float, max_side: int = 640) -> np.ndarray | None:
     info = probe(path)
@@ -320,7 +494,7 @@ def grab_frame(path: str, t: float, max_side: int = 640) -> np.ndarray | None:
     scale = min(1.0, max_side / max(info.width, info.height))
     w = max(2, int(info.width * scale) // 2 * 2)
     h = max(2, int(info.height * scale) // 2 * 2)
-    reader = FrameReader(path, max(0.0, t), info.fps, w, h, duration=0.5)
+    reader = FrameReader(path, max(0.0, t), info.fps, w, h, duration=0.5, hw=False)
     try:
         frame = reader.frame(0)
         return None if reader.done and reader.index < 0 else frame.copy()
@@ -328,8 +502,61 @@ def grab_frame(path: str, t: float, max_side: int = 640) -> np.ndarray | None:
         reader.close()
 
 
+def hdr_tonemap_available() -> bool:
+    return has_filter("zscale") and has_filter("tonemap")
+
+
+_PTS_RE = re.compile(r"showinfo.*?\spts_time:\s*(-?[\d.]+)")
+
+
+def _keyframe_samples(path: str, info: ProbeInfo, w: int, h: int, fps: float, max_frames: int):
+    """Analysis frames from the keyframes only (with their real timestamps).
+
+    Phones and action cameras put a keyframe every 0.5-1 s, and decoding just those skips ~97% of
+    the decoding work of a 4K HEVC clip. Returns None when keyframes are too sparse to judge the
+    clip (then the caller decodes everything at a low frame rate), or when ffmpeg is too old.
+    """
+    vf = [f"select='isnan(prev_selected_t)+gte(t-prev_selected_t\\,{0.9 / fps:.3f})'",
+          f"scale={w}:{h}:flags=bilinear"]
+    if info.hdr and hdr_tonemap_available():
+        vf.append(TONEMAP)
+    vf.append("showinfo")
+    args = [ffmpeg_exe(), "-hide_banner", "-nostdin", "-nostats", "-v", "info", "-skip_frame", "nokey",
+            "-skip_loop_filter", "all", "-i", str(path), "-an", "-sn", "-dn", "-vf", ",".join(vf),
+            "-fps_mode", "passthrough", "-frames:v", str(max_frames), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    try:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+    except OSError:
+        return None
+    err: list[bytes] = []
+    drain = threading.Thread(target=lambda: err.extend(iter(lambda: proc.stderr.read(65536), b"")), daemon=True)
+    drain.start()
+    size = w * h * 3
+    frames = []
+    try:
+        while True:
+            buf = proc.stdout.read(size)
+            if not buf or len(buf) < size:
+                break
+            frames.append(np.frombuffer(buf, np.uint8).reshape(h, w, 3).copy())
+    finally:
+        proc.stdout.close()
+        code = proc.wait()
+        drain.join(timeout=5)
+    times = [float(m) for m in _PTS_RE.findall(b"".join(err).decode("utf-8", "replace"))]
+    n = min(len(times), len(frames))
+    if code != 0 or n < max(3.0, info.duration / 3.0):
+        return None
+    t = np.array(times[:n])
+    if t[0] > 0.25:
+        t -= t[0]
+    return t, frames[:n]
+
+
 def sample_frames(path: str, fps: float, max_side: int = 320, max_frames: int = 2400):
-    """Decode a whole video at a low frame rate/resolution for analysis. Returns (times, frames)."""
+    """Decode a whole video at a low frame rate/resolution for analysis. Returns (times, frames).
+
+    Sample times are not always evenly spaced (keyframe sampling), so callers use ``times``."""
     info = probe(path)
     if not info.has_video or info.width <= 0:
         return np.zeros(0), []
@@ -338,7 +565,11 @@ def sample_frames(path: str, fps: float, max_side: int = 320, max_frames: int = 
     h = max(2, int(info.height * scale) // 2 * 2)
     if info.duration > 0:
         fps = min(fps, max_frames / info.duration)
-    reader = FrameReader(path, 0.0, fps, w, h)
+    if info.duration >= 6.0 and info.width * info.height >= 1280 * 720:
+        got = _keyframe_samples(path, info, w, h, fps, max_frames)
+        if got is not None:
+            return got
+    reader = FrameReader(path, 0.0, fps, w, h, fast_decode=True)
     frames = []
     try:
         idx = 0
@@ -358,20 +589,159 @@ def sample_frames(path: str, fps: float, max_side: int = 320, max_frames: int = 
 
 # --------------------------------------------------------------------------- video encode
 
+# Graphics-chip H.264 encoders, tried in this order. Each is used only after a short test encode on this PC
+# (several sessions at once, the output decoded and compared with the input) has passed.
+GPU_ENCODERS = {
+    "win32": ("h264_nvenc", "h264_qsv", "h264_amf"),
+    "darwin": ("h264_videotoolbox",),
+    "linux": ("h264_nvenc", "h264_qsv"),
+}
+_ENC_TESTED: dict[str, bool] = {}
+
+
+def gpu_bitrate_kbps(width: int, height: int, fps: float) -> int:
+    # ~0.25 bit per pixel: 1080p30 -> 15.5 Mbps (YouTube asks for 8 Mbps), plenty for a transparent encode
+    return int(max(2500, width * height * fps * 0.25 / 1000))
+
+
+def encoder_args(enc: dict, fps: float) -> list[str]:
+    """ffmpeg output arguments for ``enc`` ({"codec": "libx264", "crf", "preset"} or a GPU codec + bitrate)."""
+    codec = enc.get("codec", "libx264")
+    gop = str(int(round(fps * 2)))
+    pix = "nv12" if codec in ("h264_qsv", "h264_amf", "h264_videotoolbox") else "yuv420p"
+    args = ["-vf", f"scale=out_color_matrix=bt709:out_range=tv,format={pix}", "-c:v", codec]
+    if codec == "libx264":
+        return args + ["-preset", enc.get("preset", "veryfast"), "-crf", str(enc.get("crf", 18)), "-profile:v", "high",
+                       "-g", gop, "-bf", "2"]
+    br = int(enc.get("bitrate") or 15000)
+    rate = ["-b:v", f"{br}k", "-maxrate", f"{int(br * 1.6)}k", "-bufsize", f"{br * 2}k", "-g", gop]
+    if codec == "h264_nvenc":
+        return args + ["-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-profile:v", "high", "-bf", "2",
+                       "-spatial-aq", "1"] + rate
+    if codec == "h264_qsv":
+        return args + ["-preset", "medium", "-profile:v", "high"] + rate
+    if codec == "h264_amf":
+        return args + ["-quality", "quality", "-rc", "vbr_peak", "-profile:v", "high"] + rate
+    if codec == "h264_videotoolbox":
+        return args + ["-profile:v", "high", "-allow_sw", "0"] + rate
+    return args + rate
+
+
+def _enc_memory_path() -> Path:
+    from .utils import CACHE_DIR
+
+    return CACHE_DIR / "gpu_encode.json"
+
+
+def _gpu_encode_test(codec: str, sessions: int, width: int, height: int, fps: float) -> bool:
+    """Encode 1 s of test pattern in ``sessions`` parallel ffmpeg processes (render workers each hold one
+    encoder, and consumer GPUs limit how many run at once); then decode one result and compare."""
+    import tempfile
+
+    enc = {"codec": codec, "bitrate": gpu_bitrate_kbps(width, height, fps)}
+    src = ["-f", "lavfi", "-i", f"testsrc2=s={width}x{height}:r={fps}:d=1"]
+    tmpdir = tempfile.mkdtemp(prefix="aivideo_enc_")
+    try:
+        outs = [str(Path(tmpdir) / f"t{k}.mp4") for k in range(max(1, sessions))]
+        procs = [subprocess.Popen([ffmpeg_exe(), "-hide_banner", "-nostdin", "-v", "error", "-y", *src,
+                                   *encoder_args(enc, fps), "-an", o],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+                 for o in outs]
+        ok = True
+        for pr in procs:
+            try:
+                _, err = pr.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                pr.kill()
+                ok = False
+                continue
+            if pr.returncode != 0:
+                log.debug("GPU encode test %s: %s", codec, err.decode("utf-8", "replace")[-300:])
+                ok = False
+        if not ok or not all(Path(o).exists() and Path(o).stat().st_size > 1000 for o in outs):
+            return False
+        size = f"{width // 4 // 2 * 2}x{height // 4 // 2 * 2}"
+        grab = lambda a: subprocess.run([ffmpeg_exe(), "-v", "error", *a, "-frames:v", "10", "-s", size, "-f", "rawvideo",
+                                         "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                        creationflags=_NO_WINDOW, timeout=60).stdout
+        got, ref = grab(["-i", outs[0]]), grab(src)
+        n = min(len(got), len(ref))
+        if n == 0 or len(got) < len(ref) * 0.9:
+            return False
+        diff = np.frombuffer(got[:n], np.uint8).astype(np.float32) - np.frombuffer(ref[:n], np.uint8).astype(np.float32)
+        psnr = 10 * np.log10(255.0 ** 2 / max(1e-6, float((diff ** 2).mean())))
+        log.debug("GPU encode test %s x%d: %.1f dB", codec, sessions, psnr)
+        return bool(psnr >= 28.0)
+    except Exception as exc:
+        log.debug("GPU encode test %s failed: %s", codec, exc)
+        return False
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def pick_encoder(base: dict, width: int, height: int, fps: float, sessions: int) -> dict:
+    """The encoder for a render: a GPU encoder when ``base`` allows it (draft/standard quality) and one
+    passed the test on this PC, else x264 as configured. AIVIDEO_HWENC=off always uses x264."""
+    enc = {"codec": "libx264", **{k: v for k, v in base.items() if k in ("crf", "preset")}}
+    if not base.get("gpu") or os.environ.get("AIVIDEO_HWENC", "auto").strip().lower() in ("0", "off", "no", "false"):
+        return enc
+    import sys
+
+    try:
+        mem = json.loads(_enc_memory_path().read_text(encoding="utf-8"))
+    except Exception:
+        mem = {}
+    platform = "win32" if sys.platform == "win32" else "darwin" if sys.platform == "darwin" else "linux"
+    for codec in GPU_ENCODERS.get(platform, ()):
+        if not has_encoder(codec):
+            continue
+        key = f"{ffmpeg_exe()}|{codec}|{sessions}"
+        if key not in _ENC_TESTED:
+            known = mem.get(key)
+            if known and time.time() - float(known[1]) < 14 * 86400:
+                _ENC_TESTED[key] = bool(known[0])
+            else:
+                _ENC_TESTED[key] = _gpu_encode_test(codec, sessions, width, height, fps)
+                mem[key] = [_ENC_TESTED[key], time.time()]
+                try:
+                    path = _enc_memory_path()
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = path.with_name(f"gpu_encode.{os.getpid()}.tmp")
+                    tmp.write_text(json.dumps(mem), encoding="utf-8")
+                    os.replace(tmp, path)
+                except Exception:
+                    pass
+        if _ENC_TESTED[key]:
+            log.info("GPU 영상 인코딩 사용: %s", codec)
+            return {"codec": codec, "bitrate": gpu_bitrate_kbps(width, height, fps), "fallback": enc}
+    return enc
+
+
+def forget_gpu_encoder(enc: dict, sessions: int) -> None:
+    """A GPU encoder failed during a real render: don't pick it again for two weeks."""
+    key = f"{ffmpeg_exe()}|{enc.get('codec')}|{sessions}"
+    _ENC_TESTED[key] = False
+    try:
+        path = _enc_memory_path()
+        mem = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        mem[key] = [False, time.time()]
+        path.write_text(json.dumps(mem), encoding="utf-8")
+    except Exception:
+        pass
+
+
 class VideoWriter:
-    def __init__(self, path: str, width: int, height: int, fps: float, crf: int = 18,
-                 preset: str = "medium", threads: int = 0):
+    def __init__(self, path: str, width: int, height: int, fps: float, enc: dict | None = None, threads: int = 0):
         self.path = str(path)
         self.w, self.h = int(width), int(height)
+        enc = enc or {"codec": "libx264", "crf": 18, "preset": "medium"}
         args = [
             ffmpeg_exe(), "-hide_banner", "-v", "error", "-y",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{self.w}x{self.h}", "-r", f"{fps}", "-i", "-",
-            "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-            "-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-profile:v", "high",
-            "-g", str(int(round(fps * 2))), "-bf", "2",
+            *encoder_args(enc, fps),
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
         ]
-        if threads:
+        if threads and enc.get("codec", "libx264") == "libx264":
             args += ["-threads", str(threads)]
         args += ["-movflags", "+faststart", "-an", self.path]
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)

@@ -13,10 +13,10 @@ import cv2
 import numpy as np
 
 from . import ffmpeg
-from .media import MediaItem, load_image
-from .utils import ASSETS_DIR, CACHE_DIR, log, quiet_opencv
+from .media import MediaItem, ensure_proxy, load_image, proxy_path
+from .utils import ASSETS_DIR, CACHE_DIR, file_fingerprint, log, quiet_opencv
 
-ANALYSIS_VERSION = 4
+ANALYSIS_VERSION = 5
 quiet_opencv()
 
 
@@ -188,8 +188,7 @@ def frame_score(m: dict) -> float:
 # --------------------------------------------------------------------------- items
 
 def _cache_key(item: MediaItem) -> str:
-    st = os.stat(item.path)
-    raw = f"{os.path.abspath(item.path)}|{st.st_size}|{int(st.st_mtime)}|{ANALYSIS_VERSION}|{FaceDetector.available()}"
+    raw = f"{file_fingerprint(item.path)}|{ANALYSIS_VERSION}|{FaceDetector.available()}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
@@ -224,6 +223,8 @@ def _save_cache(item: MediaItem) -> None:
 
 
 def analyze_image(item: MediaItem) -> None:
+    if proxy_path(item.path) is not None:        # HEIC etc.: decode once, keep a fast JPEG copy for the edit
+        ensure_proxy(item.path)
     rgb = load_image(item.path, max_side=640)
     item._thumb = rgb
     m = analyze_frame(rgb)
@@ -255,7 +256,11 @@ def analyze_video(item: MediaItem) -> None:
     for i, fr in enumerate(frames):
         m = analyze_frame(fr, detect_faces=(i % face_every == 0))
         small = cv2.resize(cv2.cvtColor(fr, cv2.COLOR_RGB2GRAY), (80, 45), interpolation=cv2.INTER_AREA).astype(np.float32)
-        motions.append(0.0 if prev_small is None else float(np.abs(small - prev_small).mean()) / 255.0)
+        if prev_small is None:
+            motions.append(0.0)
+        else:  # samples may be 1 s apart (keyframes): express motion per half second like the 2 fps grid
+            gap = max(0.5, float(times[i] - times[i - 1]))
+            motions.append(float(np.abs(small - prev_small).mean()) / 255.0 * (0.5 / gap) ** 0.7)
         prev_small = small
         hsv = cv2.cvtColor(fr, cv2.COLOR_RGB2HSV)
         hist = cv2.calcHist([hsv], [0, 1, 2], None, [16, 4, 4], [0, 180, 0, 256, 0, 256])
@@ -273,9 +278,9 @@ def analyze_video(item: MediaItem) -> None:
     if item.has_audio:
         mono = ffmpeg.read_audio(item.path, sr=16000, channels=1)[:, 0] if item.has_audio else np.zeros(0)
         if len(mono):
-            hop = int(16000 / rate)
+            edges = np.concatenate([[0.0], (times[1:] + times[:-1]) / 2, [times[-1] + 0.5]])
             for i in range(n):
-                seg = mono[i * hop:(i + 1) * hop]
+                seg = mono[int(edges[i] * 16000):int(edges[i + 1] * 16000)]
                 if len(seg):
                     audio_n[i] = 20 * np.log10(np.sqrt(np.mean(seg ** 2)) + 1e-5)
             lo, hi = np.percentile(audio_n, 10), np.percentile(audio_n, 95)
@@ -326,7 +331,10 @@ def analyze_items(items: list[MediaItem], progress=None, workers: int = 0) -> No
     lock = threading.Lock()
 
     def work(item: MediaItem):
-        if not _load_cache(item):
+        if _load_cache(item):
+            if item.kind == "image":
+                ensure_proxy(item.path)
+        else:
             try:
                 (analyze_image if item.kind == "image" else analyze_video)(item)
                 _save_cache(item)

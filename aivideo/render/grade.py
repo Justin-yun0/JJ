@@ -101,16 +101,38 @@ class Look:
         self.bar = 0
         if self.letterbox and width / height >= 1.3 and width / height < self.letterbox:
             self.bar = int(round((height - width / self.letterbox) / 2))
+        # saturation as one 3x3 colour matrix (one pass instead of gray + blend: ~4x faster)
+        self._sat_m = None
+        if abs(self.sat - 1.0) > 1e-3:
+            s = max(0.0, self.sat)
+            luma = np.array([0.299, 0.587, 0.114], np.float32)
+            self._sat_m = (s * np.eye(3, dtype=np.float32) + (1.0 - s) * np.tile(luma, (3, 1))).astype(np.float32)
 
     def _halation(self, frame: np.ndarray) -> np.ndarray:
         h, w = frame.shape[:2]
-        small = cv2.resize(frame, (max(8, w // 8), max(8, h // 8)), interpolation=cv2.INTER_AREA)
-        luma = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
-        glow = np.clip((luma - 0.68) / 0.32, 0, 1) ** 1.5
+        sw, sh = max(8, w // 8), max(8, h // 8)
+        small = cv2.resize(frame[::4, ::4], (sw, sh), interpolation=cv2.INTER_AREA)   # glow is blurred anyway
+        luma = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+        if int(luma.max()) <= 174:                      # nothing bright enough to glow: most frames
+            return frame
+        glow = np.clip((luma.astype(np.float32) / 255.0 - 0.68) / 0.32, 0, 1) ** 1.5
         glow = cv2.GaussianBlur(glow, (0, 0), max(2.0, w / 8 * 0.012))
-        tint = np.stack([glow * 255, glow * 110, glow * 60], axis=-1) * (0.55 * self.halation)
-        tint = cv2.resize(np.clip(tint, 0, 255).astype(np.uint8), (w, h), interpolation=cv2.INTER_LINEAR)
-        return cv2.add(frame, tint)
+        ys, xs = np.nonzero(glow > 0.004)
+        if not len(ys):
+            return frame
+        # only the region that actually glows is scaled up and added
+        x0, x1 = max(0, int(xs.min()) - 1), min(sw, int(xs.max()) + 2)
+        y0, y1 = max(0, int(ys.min()) - 1), min(sh, int(ys.max()) + 2)
+        g = glow[y0:y1, x0:x1] * (0.55 * self.halation)
+        tint = np.clip(np.stack([g * 255, g * 110, g * 60], axis=-1), 0, 255).astype(np.uint8)
+        X0, X1 = x0 * w // sw, min(w, x1 * w // sw)
+        Y0, Y1 = y0 * h // sh, min(h, y1 * h // sh)
+        tint = cv2.resize(tint, (X1 - X0, Y1 - Y0), interpolation=cv2.INTER_LINEAR)
+        if not frame.flags.writeable:
+            frame = frame.copy()
+        roi = frame[Y0:Y1, X0:X1]
+        cv2.add(roi, tint, dst=roi)
+        return frame
 
     def _camcorder(self, frame: np.ndarray) -> np.ndarray:
         h, w = frame.shape[:2]
@@ -132,11 +154,8 @@ class Look:
         return frame
 
     def apply(self, frame: np.ndarray, index: int) -> np.ndarray:
-        if self.sat <= 0.01:
-            frame = cv2.cvtColor(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
-        elif abs(self.sat - 1.0) > 1e-3:
-            gray = cv2.cvtColor(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
-            frame = cv2.addWeighted(frame, self.sat, gray, 1.0 - self.sat, 0)
+        if self._sat_m is not None:
+            frame = cv2.transform(frame, self._sat_m)
         if self.halation > 0.01:
             frame = self._halation(frame)
         if self.camcorder > 0.01:

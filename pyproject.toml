@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jj-ai-video"
-version = "2.0.0"
+version = "2.1.0"
 description = "사진과 영상을 넣으면 AI가 인트로·자막·음악까지 자동으로 편집하는 영상 제작 프로그램"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ai = ["anthropic>=1.0", "faster-whisper>=1.0"]
+ai = ["anthropic>=1.0", "faster-whisper>=1.0", "msvc-runtime; sys_platform == 'win32'"]
 dev = ["pytest>=7"]
 
 [project.scripts]

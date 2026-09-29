@@ -3,3 +3,5 @@
 anthropic>=1.0
 # 음성 자막 (말하는 영상의 자막을 단어 단위로 자동 생성)
 faster-whisper>=1.0
+# Windows: faster-whisper가 쓰는 Microsoft C++ 런타임(MSVCP140.dll)을 프로그램 폴더 안에 설치 (관리자 권한 불필요)
+msvc-runtime; sys_platform == "win32"
