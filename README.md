@@ -171,6 +171,7 @@ python -m aivideo web                             # 웹 화면
 | 유튜브 학습: "사용량을 모두 썼습니다" | 한국 시간 오후 4~5시에 초기화. 그동안은 저장된 학습 결과로 편집됩니다 |
 | Mac에서 인증서 오류(CERTIFICATE_VERIFY_FAILED) | Python 폴더의 `Install Certificates.command` 실행 (또는 `pip install certifi`) |
 | 음성 자막이 안 나옴 | `pip install faster-whisper` 후 `python -m aivideo doctor`로 확인 |
+| Windows: `ctranslate2.dll (or one of its dependencies)` 오류 | 음성 인식에 필요한 Microsoft C++ 런타임이 없는 경우입니다. 최신 버전은 시작 파일이 이를 자동으로 설치하고, 실패해도 음성 자막 없이 영상은 정상으로 만듭니다. 바로 해결하려면 [Visual C++ 재배포 패키지(x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)를 설치하고 프로그램을 다시 켜세요 |
 | 영상이 요청한 길이보다 짧음 | 사진·영상 분량이 부족한 경우입니다(결과 화면의 편집 메모에 표시). 파일을 더 넣어 주세요 |
 | 결과가 마음에 안 듦 | [요청 수정해서 다시 만들기]로 요청사항·스타일을 바꾸면 같은 파일로 새 연출·새 음악이 만들어집니다 |
 

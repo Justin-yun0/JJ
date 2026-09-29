@@ -187,7 +187,8 @@ def cmd_doctor(a) -> int:
     print(f"[{'OK' if FaceDetector.available() else '--'}] 얼굴 인식 (YuNet)")
     print(f"[{'OK' if HEIF else '--'}] 아이폰 HEIC 사진 (pillow-heif)")
     b = transcribe.backend()
-    print(f"[{'OK' if b else '--'}] 음성 자막 (Whisper): {b or '미설치 - pip install faster-whisper'}")
+    print(f"[{'OK' if b else '--'}] 음성 자막 (Whisper): "
+          f"{b or transcribe.backend_error() or '미설치 - pip install faster-whisper'}")
     print(f"[{'OK' if claude.available() else '--'}] Claude AI 연출: "
           f"{'사용 가능' if claude.available() else 'ANTHROPIC_API_KEY 미설정 (오프라인 AI로 동작)'}")
     from .userconfig import get_key, mask

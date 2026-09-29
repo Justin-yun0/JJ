@@ -50,9 +50,10 @@
     const chips = [
       [yt.key, yt.key ? "유튜브 학습 연결됨" : "유튜브 키 필요"],
       [info.claude, info.claude ? "Claude AI 연결됨" : "오프라인 AI"],
-      [!!info.whisper, info.whisper ? "음성 자막 가능" : "음성 자막: 미설치"],
+      [!!info.whisper, info.whisper ? "음성 자막 가능" : info.whisper_error ? "음성 자막: 구성요소 오류" : "음성 자막: 미설치",
+        info.whisper_error || ""],
     ];
-    $("status").innerHTML = chips.map(([on, t]) => `<span class="chip ${on ? "on" : ""}"><i></i>${t}</span>`).join("");
+    $("status").innerHTML = chips.map(([on, t, tip]) => `<span class="chip ${on ? "on" : ""}" title="${esc(tip || "")}"><i></i>${t}</span>`).join("");
     $("yt-nokey").classList.toggle("hidden", !!yt.key);
     $("yt-panel").classList.toggle("dim", !yt.key);
     $("set-yt-now").textContent = yt.key ? `저장된 키: ${yt.masked} · 오늘 사용량 약 ${yt.quota_used}/10000` : "저장된 키 없음";

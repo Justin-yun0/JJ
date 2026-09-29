@@ -78,3 +78,33 @@ def test_claude_refusal_falls_back(monkeypatch):
     for it in items:
         it._thumb = np.zeros((300, 400, 3), np.uint8)
     assert claude.claude_plan(items, get_style("vlog"), Settings(), None) is None
+
+
+class _BrokenDllFinder:
+    """Simulates Windows without the C++ runtime: importing faster_whisper raises OSError (WinError 126)."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name in ("faster_whisper", "whisper"):
+            raise OSError("Could not find module 'C:\\x\\.venv\\Lib\\site-packages\\ctranslate2\\ctranslate2.dll' "
+                          "(or one of its dependencies). Try using the full path with constructor syntax.")
+        return None
+
+
+def test_broken_speech_engine_never_breaks_a_video(monkeypatch, media_dir, tmp_path):
+    import sys
+
+    from aivideo.ai import transcribe
+    from aivideo.pipeline import create_video
+
+    monkeypatch.setattr(transcribe, "_BACKEND", None)
+    monkeypatch.setattr(transcribe, "_BACKEND_ERROR", "")
+    monkeypatch.setattr(sys, "meta_path", [_BrokenDllFinder()] + sys.meta_path)
+    for mod in ("faster_whisper", "whisper"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
+    assert transcribe.backend() is None                     # no exception escapes
+    assert "음성 인식 구성요소" in transcribe.backend_error()
+    s = Settings(inputs=[str(media_dir)], output=str(tmp_path / "v.mp4"), quality="draft", duration=8, seed=1,
+                 quiet=True, youtube=False)
+    res = create_video(s)
+    assert (tmp_path / "v.mp4").exists()
+    assert any("음성 자막 없이" in n for n in res.notes)

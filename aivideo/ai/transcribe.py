@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 
 import numpy as np
@@ -20,7 +21,9 @@ from ..utils import CACHE_DIR, log
 
 _MODEL = None
 _BACKEND = None
+_BACKEND_ERROR = ""
 _MODEL_FAILED_UNTIL = 0.0   # after a failed model download, skip speech recognition for a while
+VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 
 HALLUCINATIONS = [
     "시청해주셔서 감사합니다", "구독과 좋아요", "구독 좋아요", "자막 제공", "MBC 뉴스", "KBS 뉴스", "영상편집",
@@ -28,10 +31,46 @@ HALLUCINATIONS = [
 ]
 
 
+def _preload_windows_runtime() -> None:
+    """faster-whisper's engine (ctranslate2.dll) needs the Microsoft C++ runtime (MSVCP140.dll), which many
+    Windows PCs lack. The ``msvc-runtime`` package puts those DLLs inside the program's own Python folder;
+    loading them by full path first lets Windows reuse them when ctranslate2.dll asks for them by name."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    dirs = [sys.prefix, os.path.join(sys.prefix, "Scripts"), sys.base_prefix, os.path.dirname(sys.executable)]
+    for name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
+                 "vcomp140.dll"):
+        for d in dirs:
+            path = os.path.join(d, name)
+            if os.path.exists(path):
+                try:
+                    ctypes.WinDLL(path)
+                    break
+                except OSError:
+                    continue
+
+
+def _explain_backend_error(exc: Exception) -> str:
+    text = str(exc)
+    if sys.platform == "win32" and ("ctranslate2" in text or ".dll" in text.lower()):
+        return ("음성 인식 구성요소(ctranslate2)를 불러오지 못했습니다. Windows용 'Microsoft Visual C++ 재배포 패키지(x64)'를 "
+                f"설치한 뒤 프로그램을 다시 켜 주세요: {VC_REDIST_URL}")
+    return f"음성 인식 구성요소를 불러오지 못했습니다: {text[:200]}"
+
+
 def backend() -> str | None:
-    global _BACKEND
+    """Which speech-to-text engine is usable. Never raises: a broken optional install only disables
+    spoken-word captions (the reason is kept in ``backend_error()``)."""
+    global _BACKEND, _BACKEND_ERROR
     if _BACKEND is not None:
         return _BACKEND or None
+    _BACKEND = ""
+    try:
+        _preload_windows_runtime()
+    except Exception:  # pragma: no cover - best effort
+        pass
     try:
         import faster_whisper  # noqa: F401
 
@@ -41,9 +80,18 @@ def backend() -> str | None:
             import whisper  # noqa: F401
 
             _BACKEND = "whisper"
-        except ImportError:
+        except Exception:
             _BACKEND = ""
+    except Exception as exc:  # e.g. OSError: ctranslate2.dll (or one of its dependencies) not found
+        _BACKEND_ERROR = _explain_backend_error(exc)
+        log.warning("%s (음성 자막 없이 계속합니다)", _BACKEND_ERROR)
+        _BACKEND = ""
     return _BACKEND or None
+
+
+def backend_error() -> str:
+    backend()
+    return _BACKEND_ERROR
 
 
 def _model(size: str):

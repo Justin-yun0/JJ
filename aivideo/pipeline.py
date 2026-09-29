@@ -234,12 +234,24 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         analyze_items(items, prog.stage("analyze"))
         items = remove_duplicates(items)
         # 3. speech ----------------------------------------------------------------
+        speech_note = ""
         if settings.transcribe and settings.captions in ("auto", "speech"):
-            if transcribe.backend():
-                transcribe.transcribe_items(items, settings.whisper_model,
-                                            None if settings.lang == "auto" else settings.lang, prog.stage("speech"))
-            elif any(i.kind == "video" and i.has_audio for i in items):
-                log.info("음성 자막: faster-whisper 미설치 (pip install faster-whisper) - 스토리 자막만 생성합니다.")
+            has_voice_media = any(i.kind == "video" and i.has_audio for i in items)
+            try:
+                if transcribe.backend():
+                    transcribe.transcribe_items(items, settings.whisper_model,
+                                                None if settings.lang == "auto" else settings.lang,
+                                                prog.stage("speech"))
+                elif has_voice_media:
+                    speech_note = transcribe.backend_error() or ""
+                    log.info("음성 자막: faster-whisper를 쓸 수 없어 스토리 자막만 만듭니다.")
+            except Exception as exc:  # speech captions are optional: never lose the video over them
+                log.warning("음성 인식을 건너뜁니다: %s", exc)
+                speech_note = f"음성 인식을 건너뛰었습니다: {exc}"
+                for i in items:
+                    i.speech, i.speech_ratio = [], 0.0
+            if speech_note and has_voice_media:
+                speech_note = "음성 자막 없이 만들었습니다 - " + speech_note
         prog("speech", 1.0)
         # 4. learn from top YouTube videos -------------------------------------------
         topic = (settings.youtube_topic or (interp.topic if interp else "")).strip()
@@ -298,7 +310,8 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         stem = out_path.with_suffix("")
         res = Result(video=str(out_path), duration=tl.duration, title=plan.title, style=style.name,
                      plan_source=plan.source, music=(music.genre if music else "none"), learned=learned,
-                     notes=list(tl.meta.get("notes", [])), chapters=list(tl.chapters))
+                     notes=list(tl.meta.get("notes", [])) + ([speech_note] if speech_note else []),
+                     chapters=list(tl.chapters))
         if interp is not None:
             res.request = interp.to_dict()
         res.srt = _write_srt(tl, str(stem) + ".srt")

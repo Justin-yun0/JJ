@@ -250,6 +250,7 @@ def create_app() -> Flask:
         yt = get_key("YOUTUBE_API_KEY")
         return {
             "version": __version__, "claude": claude.available(), "whisper": transcribe.backend() or "",
+            "whisper_error": transcribe.backend_error(),
             "youtube": {"key": bool(yt), "masked": mask(yt) if yt else "", "quota_used": quota_used()},
             "anthropic_key": mask(get_key("ANTHROPIC_API_KEY")) if get_key("ANTHROPIC_API_KEY") else "",
         }

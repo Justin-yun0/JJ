@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ai = ["anthropic>=1.0", "faster-whisper>=1.0"]
+ai = ["anthropic>=1.0", "faster-whisper>=1.0", "msvc-runtime; sys_platform == 'win32'"]
 dev = ["pytest>=7"]
 
 [project.scripts]
