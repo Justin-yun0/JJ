@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jj-ai-video"
+version = "1.0.0"
+description = "사진과 영상을 넣으면 AI가 인트로·자막·음악까지 자동으로 편집하는 영상 제작 프로그램"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "opencv-python-headless>=4.8",
+    "pillow>=10.0",
+    "pillow-heif>=0.13",
+    "imageio-ffmpeg>=0.4.9",
+    "flask>=3.0",
+]
+
+[project.optional-dependencies]
+ai = ["anthropic>=1.0", "faster-whisper>=1.0"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+aivideo = "aivideo.cli:main"
+
+[tool.setuptools]
+packages = ["aivideo", "aivideo.ai", "aivideo.audio", "aivideo.render", "aivideo.web"]
+
+[tool.setuptools.package-data]
+"aivideo.web" = ["templates/*.html", "static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

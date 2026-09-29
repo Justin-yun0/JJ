@@ -1,0 +1,209 @@
+"""Frame compositor and (parallel) video renderer."""
+from __future__ import annotations
+
+import math
+import multiprocessing as mp
+import os
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .. import ffmpeg
+from ..styles import Style
+from ..timeline import Timeline
+from ..utils import ease_out_cubic, log, quiet_opencv
+from . import transitions
+from .grade import Look, clip_lut
+from .overlays import TextLayer
+from .sources import make_source
+
+
+class Renderer:
+    def __init__(self, tl: Timeline, style: Style, lang: str = "ko"):
+        quiet_opencv()
+        self.tl = tl
+        self.style = style
+        self.W, self.H, self.fps = tl.width, tl.height, tl.fps
+        self.clips = sorted(tl.clips, key=lambda c: c.start)
+        self.by_id = {c.id: c for c in self.clips}
+        self.trans = {(t.a, t.b): t for t in tl.transitions}
+        self.look = Look(tl.grade, self.W, self.H, seed=7)
+        self.text = TextLayer(tl, style, self.W, self.H, lang)
+        self.text.letterbox_bar = self.look.bar
+        self.sources: dict[int, object] = {}
+        self.luts: dict[int, np.ndarray] = {}
+        self.black = np.zeros((self.H, self.W, 3), np.uint8)
+
+    def _source(self, clip):
+        src = self.sources.get(clip.id)
+        if src is None:
+            lut = self.luts.get(clip.id)
+            if lut is None:
+                lut = clip_lut(clip.grade, self.tl.grade)
+                self.luts[clip.id] = lut
+            src = make_source(clip, self.W, self.H, self.fps, lut)
+            self.sources[clip.id] = src
+        return src
+
+    def _release(self, t: float):
+        for cid in list(self.sources):
+            c = self.by_id[cid]
+            if c.end < t - 0.05:
+                self.sources.pop(cid).close()
+
+    def close(self):
+        for s in self.sources.values():
+            s.close()
+        self.sources.clear()
+
+    def render_frame(self, idx: int) -> np.ndarray:
+        t = idx / self.fps
+        active = [c for c in self.clips if c.start - 1e-6 <= t < c.end]
+        if not active:
+            frame = self.black.copy()
+        elif len(active) == 1:
+            c = active[0]
+            frame = self._source(c).frame(t - c.start)
+        else:
+            active.sort(key=lambda c: c.body_start)
+            a, b = active[-2], active[-1]
+            tr = self.trans.get((a.id, b.id))
+            fa = self._source(a).frame(t - a.start)
+            fb = self._source(b).frame(t - b.start)
+            if tr is not None:
+                p = (t - tr.start) / max(1e-6, tr.duration)
+                frame = transitions.apply(tr.kind, fa, fb, p, tr.direction, seed=tr.a * 31 + tr.b)
+            else:
+                frame = fb
+        frame = self._bump(frame, t)
+        frame = self.look.apply(frame, idx)
+        frame = self.look.bars(frame)
+        frame = self.text.draw(frame, t)
+        frame = self._fades(frame, t)
+        self._release(t)
+        return frame
+
+    def _bump(self, frame, t):
+        for b in self.tl.bumps:
+            d = t - b
+            if 0 <= d < 0.2:
+                s = 1 + 0.035 * (1 - ease_out_cubic(d / 0.2))
+                M = np.float32([[s, 0, self.W / 2 * (1 - s)], [0, s, self.H / 2 * (1 - s)]])
+                return cv2.warpAffine(frame, M, (self.W, self.H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        return frame
+
+    def _fades(self, frame, t):
+        tl = self.tl
+        if tl.fade_in > 0 and t < tl.fade_in:
+            a = t / tl.fade_in
+            frame = cv2.convertScaleAbs(frame, alpha=a, beta=0)
+        rem = tl.duration - t
+        if tl.fade_out > 0 and rem < tl.fade_out:
+            a = max(0.0, rem / tl.fade_out)
+            frame = cv2.convertScaleAbs(frame, alpha=a, beta=0)
+        return frame
+
+
+def _render_segment(args):
+    tl, style, lang, f0, f1, path, enc, threads, counter = args
+    quiet_opencv()
+    r = Renderer(tl, style, lang)
+    writer = ffmpeg.VideoWriter(path, tl.width, tl.height, tl.fps, enc["crf"], enc["preset"], threads)
+    try:
+        for i in range(f0, f1):
+            writer.write(r.render_frame(i))
+            if counter is not None:
+                with counter.get_lock():
+                    counter.value += 1
+    finally:
+        r.close()
+        writer.close()
+    return path
+
+
+def _render_single(tl: Timeline, style: Style, out_path: str, enc: dict, lang: str, progress) -> None:
+    n = tl.n_frames
+    r = Renderer(tl, style, lang)
+    writer = ffmpeg.VideoWriter(out_path, tl.width, tl.height, tl.fps, enc["crf"], enc["preset"])
+    try:
+        for i in range(n):
+            writer.write(r.render_frame(i))
+            if progress and i % 5 == 0:
+                progress(i / n, f"렌더링 {i}/{n} 프레임")
+    finally:
+        r.close()
+        writer.close()
+
+
+def _render_parallel(tl: Timeline, style: Style, out_path: str, workdir: str, enc: dict, workers: int, lang: str,
+                     progress) -> None:
+    from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
+
+    n = tl.n_frames
+    cpu = os.cpu_count() or 2
+    bounds = [int(round(k * n / workers)) for k in range(workers + 1)]
+    ctx = mp.get_context("spawn")
+    counter = ctx.Value("i", 0)
+    threads = max(1, cpu // workers)
+    parts = [str(Path(workdir) / f"part_{k:02d}.mp4") for k in range(workers)]
+    jobs = [(tl, style, lang, bounds[k], bounds[k + 1], parts[k], enc, threads) for k in range(workers)]
+    try:
+        with ProcessPoolExecutor(workers, mp_context=ctx, initializer=_init_worker, initargs=(counter,)) as pool:
+            futs = [pool.submit(_render_segment_shared, j) for j in jobs]
+            while True:
+                done, pending = wait(futs, timeout=0.5, return_when=FIRST_EXCEPTION)
+                if progress:
+                    c = counter.value
+                    progress(c / n, f"렌더링 {c}/{n} 프레임 ({workers}개 프로세스)")
+                failed = [f for f in done if f.exception() is not None]
+                if failed:
+                    for f in pending:
+                        f.cancel()
+                    raise failed[0].exception()
+                if not pending:
+                    break
+        ffmpeg.concat_videos(parts, out_path, workdir)
+    finally:
+        for p in parts:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def render_video(tl: Timeline, style: Style, out_path: str, workdir: str, enc: dict, workers: int = 0,
+                 lang: str = "ko", progress=None) -> str:
+    """Render the timeline to a silent H.264 file, in parallel segments when possible."""
+    from concurrent.futures.process import BrokenProcessPool
+
+    n = tl.n_frames
+    cpu = os.cpu_count() or 2
+    if workers <= 0:
+        workers = max(1, min(4, cpu // 2 if cpu >= 4 else 1))
+    workers = max(1, min(workers, n // 90 or 1))
+    t0 = time.time()
+    if workers > 1:
+        try:
+            _render_parallel(tl, style, out_path, workdir, enc, workers, lang, progress)
+        except (BrokenProcessPool, OSError, EOFError) as exc:
+            # e.g. the host program's __main__ cannot be re-imported by spawned workers (notebooks, stdin)
+            log.warning("병렬 렌더링을 사용할 수 없어 단일 프로세스로 렌더링합니다 (%s)", type(exc).__name__)
+            workers = 1
+    if workers == 1:
+        _render_single(tl, style, out_path, enc, lang, progress)
+    log.info("렌더링 완료: %d 프레임, %.1f초 (%.1f fps)", n, time.time() - t0, n / max(1e-3, time.time() - t0))
+    return out_path
+
+
+_shared_counter = None
+
+
+def _init_worker(counter):
+    global _shared_counter
+    _shared_counter = counter
+
+
+def _render_segment_shared(args):
+    return _render_segment(tuple(args) + (_shared_counter,))
