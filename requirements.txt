@@ -1,0 +1,7 @@
+numpy>=1.24
+scipy>=1.10
+opencv-python-headless>=4.8
+pillow>=10.0
+pillow-heif>=0.13
+imageio-ffmpeg>=0.4.9
+flask>=3.0

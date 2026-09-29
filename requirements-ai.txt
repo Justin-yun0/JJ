@@ -1,0 +1,5 @@
+# 선택 설치: 더 똑똑한 AI 기능
+# Claude AI 연출 (제목·스토리 자막·순서·썸네일 문구·유튜브 설명) - ANTHROPIC_API_KEY 필요
+anthropic>=1.0
+# 음성 자막 (말하는 영상의 자막을 단어 단위로 자동 생성)
+faster-whisper>=1.0

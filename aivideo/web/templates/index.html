@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JJ AI 영상 스튜디오</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo">JJ</div>
+    <div>
+      <h1>AI 영상 스튜디오</h1>
+      <p>사진과 영상을 올리면 AI가 인트로 · 자막 · 음악까지 자동으로 편집합니다</p>
+    </div>
+  </div>
+  <div class="status" id="status"></div>
+</header>
+
+<main>
+  <section id="create" class="panel">
+    <div class="step"><span>1</span> 사진 · 영상 올리기</div>
+    <label id="drop" class="drop">
+      <input id="file" type="file" multiple accept="image/*,video/*,audio/*,.heic,.heif,.mov,.mkv">
+      <div class="drop-inner">
+        <div class="drop-icon">+</div>
+        <b>여기로 파일을 끌어다 놓거나 클릭하세요</b>
+        <small>사진(JPG · PNG · HEIC) · 영상(MP4 · MOV) · 배경음악(MP3 · WAV, 선택)</small>
+      </div>
+    </label>
+    <div id="summary" class="summary hidden"></div>
+    <div id="grid" class="grid"></div>
+
+    <div class="step"><span>2</span> 스타일 고르기</div>
+    <div id="styles" class="styles"></div>
+
+    <div class="step"><span>3</span> 세부 설정 <small class="muted">(비워두면 AI가 알아서 정합니다)</small></div>
+    <div class="options">
+      <label class="opt wide">제목
+        <input id="title" type="text" maxlength="40" placeholder="비워두면 AI가 제목을 지어요">
+      </label>
+      <label class="opt">화면 비율
+        <select id="aspect">
+          <option value="auto">자동</option>
+          <option value="16:9">16:9 유튜브</option>
+          <option value="9:16">9:16 쇼츠 · 릴스</option>
+          <option value="1:1">1:1 정사각형</option>
+          <option value="4:5">4:5 인스타그램</option>
+        </select>
+      </label>
+      <label class="opt">길이
+        <select id="duration">
+          <option value="auto">자동 (사진 수에 맞춤)</option>
+          <option value="15">15초</option>
+          <option value="30">30초</option>
+          <option value="60">1분</option>
+          <option value="120">2분</option>
+          <option value="180">3분</option>
+        </select>
+      </label>
+      <label class="opt">배경음악
+        <select id="music">
+          <option value="auto">AI 자동 작곡</option>
+          <option value="file">올린 음악 사용</option>
+          <option value="none">음악 없음</option>
+        </select>
+      </label>
+      <label class="opt">음악 장르
+        <select id="genre">
+          <option value="auto">스타일에 맞게 자동</option>
+          <option value="edm">EDM · 신나는</option>
+          <option value="pop">팝 · 경쾌한</option>
+          <option value="acoustic">어쿠스틱 · 휘파람</option>
+          <option value="cinematic">시네마틱 · 웅장한</option>
+          <option value="piano">피아노 · 감성</option>
+          <option value="lofi">로파이 · 잔잔한</option>
+        </select>
+      </label>
+      <label class="opt">자막
+        <select id="captions">
+          <option value="auto">자동 (음성 + 스토리)</option>
+          <option value="speech">음성 자막만</option>
+          <option value="story">스토리 자막만</option>
+          <option value="off">자막 없음</option>
+        </select>
+      </label>
+      <label class="opt">화질
+        <select id="quality">
+          <option value="standard">표준 1080p</option>
+          <option value="high">고화질 1080p (느림)</option>
+          <option value="draft">빠른 미리보기 540p</option>
+        </select>
+      </label>
+      <div class="opt toggles">
+        <label><input id="intro" type="checkbox" checked> 인트로</label>
+        <label><input id="outro" type="checkbox" checked> 엔딩</label>
+        <label><input id="sfx" type="checkbox" checked> 효과음</label>
+      </div>
+    </div>
+
+    <button id="go" class="go" disabled>AI로 영상 만들기</button>
+    <p id="err" class="err hidden"></p>
+  </section>
+
+  <section id="progress" class="panel hidden">
+    <div class="spinner"></div>
+    <h2 id="p-title">AI가 편집 중입니다</h2>
+    <div class="bar"><div id="p-bar"></div></div>
+    <div class="p-row"><span id="p-msg">준비 중</span><span id="p-pct">0%</span></div>
+    <div class="p-row muted"><span id="p-time"></span><span id="p-eta"></span></div>
+    <ol class="stages" id="stages"></ol>
+    <button id="cancel" class="ghost">취소</button>
+  </section>
+
+  <section id="result" class="panel hidden">
+    <h2 id="r-title"></h2>
+    <p id="r-meta" class="muted"></p>
+    <video id="player" controls playsinline></video>
+    <div class="actions">
+      <a id="dl-video" class="btn primary" href="#">영상 다운로드</a>
+      <a id="dl-thumb" class="btn" href="#">썸네일</a>
+      <a id="dl-srt" class="btn" href="#">자막 (SRT)</a>
+      <button id="again" class="btn ghost">새 영상 만들기</button>
+    </div>
+    <div class="yt">
+      <div class="yt-head"><b>유튜브 업로드용 제목 · 설명</b><button id="copy" class="btn small">복사</button></div>
+      <textarea id="yt" readonly></textarea>
+    </div>
+    <img id="thumb" class="thumb" alt="">
+  </section>
+</main>
+
+<footer>이 프로그램은 내 컴퓨터에서 실행됩니다. 사진과 영상은 외부로 전송되지 않습니다 (Claude AI 사용 시 작은 미리보기 이미지만 전송).</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>
