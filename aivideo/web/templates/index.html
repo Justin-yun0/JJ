@@ -26,23 +26,36 @@
   <section id="create">
     <!-- 1. media -->
     <div class="card">
-      <div class="step"><span>1</span> 사진 · 영상 올리기</div>
+      <div class="step"><span>1</span> 사진 · 영상 고르기</div>
       <div id="remix-banner" class="remix hidden">
         <span id="remix-text"></span>
         <button id="remix-new" class="btn small ghost">새 파일로 바꾸기</button>
       </div>
       <div id="upload-area">
+        <div id="local-pick" class="local-pick">
+          <div class="row gap wrap">
+            <button id="pick-local-folder" class="btn primary" type="button">📁 폴더 선택</button>
+            <button id="pick-local-files" class="btn" type="button">🖼 파일 선택</button>
+          </div>
+          <p class="muted small">내 PC에 있는 사진·영상을 <b>업로드 없이 그 자리에서 바로</b> 읽습니다. 용량이 커도 기다릴 필요가 없어요.
+            하위 폴더(예: "1일차 공항", "2일차 바다")가 있으면 그 이름이 챕터 제목이 됩니다.</p>
+        </div>
+        <div class="row gap path-row">
+          <input id="local-path" type="text" class="grow" spellcheck="false"
+                 placeholder="또는 폴더 경로 붙여넣기 · 예) C:\Users\나\Desktop\후쿠오카 여행">
+          <button id="add-path" class="btn small" type="button">불러오기</button>
+        </div>
+        <div id="local-list" class="local-list hidden"></div>
         <label id="drop" class="drop">
           <input id="file" type="file" multiple accept="image/*,video/*,audio/*,.heic,.heif,.mov,.mkv">
           <div class="drop-inner">
             <div class="drop-icon">+</div>
-            <b>여기로 파일이나 폴더를 끌어다 놓거나 클릭하세요</b>
-            <small>사진(JPG · PNG · HEIC) · 영상(MP4 · MOV) · 배경음악(MP3 · WAV, 선택)</small>
-            <small>폴더 안에 하위 폴더(예: "1일차 공항", "2일차 바다")가 있으면 그 이름이 챕터 제목이 됩니다</small>
+            <b>파일이나 폴더를 여기로 끌어다 놓아도 됩니다</b>
+            <small>끌어다 놓은 파일은 작업 폴더로 복사(업로드)됩니다 · 사진(JPG · PNG · HEIC) · 영상(MP4 · MOV) · 배경음악(MP3 · WAV)</small>
           </div>
         </label>
         <div class="row gap">
-          <button id="pick-folder" class="btn small" type="button">폴더 통째로 선택</button>
+          <button id="pick-folder" class="btn small ghost" type="button">브라우저로 폴더 올리기</button>
           <input id="folder" type="file" webkitdirectory directory multiple class="hidden">
           <button id="clear-files" class="btn small ghost hidden" type="button">모두 빼기</button>
         </div>
@@ -208,7 +221,7 @@
           <label class="opt">배경음악
             <select id="music">
               <option value="auto">AI 자동 작곡</option>
-              <option value="file">올린 음악 사용</option>
+              <option value="file">내 음악 파일 사용</option>
               <option value="none">음악 없음</option>
             </select>
           </label>
@@ -278,6 +291,8 @@
     </div>
 
     <button id="go" class="go" disabled>AI로 영상 만들기</button>
+    <div id="up-bar" class="up-bar hidden"><i></i></div>
+    <p id="up-note" class="muted small center hidden"></p>
     <p id="err" class="err hidden"></p>
   </section>
 

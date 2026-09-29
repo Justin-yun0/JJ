@@ -17,7 +17,7 @@ import numpy as np
 
 from .. import ffmpeg
 from ..media import MediaItem
-from ..utils import CACHE_DIR, log
+from ..utils import CACHE_DIR, file_fingerprint, log
 
 _MODEL = None
 _BACKEND = None
@@ -105,7 +105,8 @@ def _model(size: str):
             if backend() == "faster_whisper":
                 from faster_whisper import WhisperModel
 
-                _MODEL = WhisperModel(size, device="auto", compute_type="int8")
+                _MODEL = WhisperModel(size, device="auto", compute_type="int8",
+                                      cpu_threads=max(1, min(8, (os.cpu_count() or 2))))
             else:
                 import whisper
 
@@ -117,8 +118,7 @@ def _model(size: str):
 
 
 def _cache_path(item: MediaItem, size: str, lang: str) -> str:
-    st = os.stat(item.path)
-    key = f"{os.path.abspath(item.path)}|{st.st_size}|{int(st.st_mtime)}|{size}|{lang}|v2"
+    key = f"{file_fingerprint(item.path)}|{size}|{lang}|v3"
     return str(CACHE_DIR / "transcripts" / (hashlib.sha1(key.encode()).hexdigest() + ".json"))
 
 
@@ -127,8 +127,7 @@ def _is_hallucination(text: str) -> bool:
     return any(h in t for h in HALLUCINATIONS) or len(t) < 1
 
 
-def _likely_has_voice(item: MediaItem) -> bool:
-    audio = ffmpeg.read_audio(item.path, sr=16000, channels=1)
+def _likely_has_voice(audio: np.ndarray) -> bool:
     if not len(audio):
         return False
     x = audio[:, 0]
@@ -141,12 +140,12 @@ def transcribe_item(item: MediaItem, size: str = "small", lang: str | None = "ko
     if os.path.exists(cache):
         with open(cache, encoding="utf-8") as fh:
             return json.load(fh)
-    if not _likely_has_voice(item):
+    audio = ffmpeg.read_audio(item.path, sr=16000, channels=1)      # decoded once for the check and the model
+    if not _likely_has_voice(audio):
         return []
     fd, wav = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
     try:
-        audio = ffmpeg.read_audio(item.path, sr=16000, channels=1)
         ffmpeg.write_wav(wav, audio, 16000)
         segs = []
         model = _model(size)

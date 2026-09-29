@@ -1,6 +1,8 @@
 """Shared helpers: easing curves, paths, logging, small math utilities."""
 from __future__ import annotations
 
+import functools
+import hashlib
 import logging
 import math
 import os
@@ -28,6 +30,26 @@ def setup_logging(verbose: bool = False, quiet: bool = False) -> None:
     log.addHandler(handler)
     log.setLevel(level)
     log.propagate = False
+
+
+@functools.lru_cache(maxsize=4096)
+def _fingerprint(path: str, size: int, mtime_ns: int) -> str:
+    h = hashlib.sha1(str(size).encode())
+    with open(path, "rb") as fh:
+        h.update(fh.read(65536))
+        if size > 131072:
+            fh.seek(size - 65536)
+            h.update(fh.read(65536))
+    return h.hexdigest()
+
+
+def file_fingerprint(path: str | os.PathLike) -> str:
+    """Identity of a file's content (size + first/last 64 KB), independent of where it lives.
+
+    Analysis and speech caches use it, so the same photos/videos are never analysed twice, whether
+    they are read in place, uploaded again, or copied to another folder."""
+    st = os.stat(path)
+    return _fingerprint(os.fspath(path), st.st_size, st.st_mtime_ns)
 
 
 def quiet_opencv() -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -11,7 +12,8 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from . import ffmpeg
-from .utils import log
+from . import utils
+from .utils import file_fingerprint, log
 
 try:  # iPhone photos
     import pillow_heif
@@ -121,8 +123,57 @@ def _exif_timestamp(img: Image.Image) -> datetime | None:
     return None
 
 
+# iPhone HEIC (and AVIF/TIFF) photos take ~0.5-1 s each to decode; a JPEG copy made once during analysis
+# (upright, long side <= PROXY_SIDE) opens in ~30 ms with draft decoding whenever the edit needs the photo again
+SLOW_IMAGE_EXT = {".heic", ".heif", ".avif", ".tif", ".tiff"}
+PROXY_SIDE = 3200
+
+
+def proxy_path(path: str | os.PathLike) -> Path | None:
+    if Path(path).suffix.lower() not in SLOW_IMAGE_EXT:
+        return None
+    try:
+        return utils.CACHE_DIR / "proxies" / f"{file_fingerprint(path)}.jpg"
+    except OSError:
+        return None
+
+
+def ensure_proxy(path: str, img: np.ndarray | None = None) -> None:
+    """Write the fast JPEG copy of a slow-to-decode photo (no-op for other formats or when it exists)."""
+    px = proxy_path(path)
+    if px is None or px.exists():
+        return
+    try:
+        if img is None or max(img.shape[:2]) < PROXY_SIDE * 0.98:
+            img = _load_image(path, None, None)
+        if max(img.shape[:2]) > PROXY_SIDE:
+            import cv2
+
+            s = PROXY_SIDE / max(img.shape[:2])
+            img = cv2.resize(img, (max(1, round(img.shape[1] * s)), max(1, round(img.shape[0] * s))),
+                             interpolation=cv2.INTER_AREA)
+        px.parent.mkdir(parents=True, exist_ok=True)
+        tmp = px.with_name(f"{px.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+        Image.fromarray(img).save(tmp, "JPEG", quality=93, subsampling=0)
+        os.replace(tmp, px)
+    except Exception as exc:  # best effort: the original is always usable
+        log.debug("proxy failed for %s: %s", path, exc)
+
+
 def load_image(path: str, max_side: int | None = None, min_side: int | None = None) -> np.ndarray:
-    """Load an image as RGB uint8, honouring EXIF orientation. ``max_side`` enables fast JPEG draft decoding."""
+    """Load an image as RGB uint8, honouring EXIF orientation. ``max_side`` enables fast JPEG draft decoding
+    (and the fast JPEG copy of HEIC photos when one exists)."""
+    if max_side and max_side <= PROXY_SIDE * 1.1:
+        px = proxy_path(path)
+        if px is not None and px.exists():
+            try:
+                return _load_image(str(px), max_side, None)
+            except Exception:
+                pass
+    return _load_image(path, max_side, min_side)
+
+
+def _load_image(path: str, max_side: int | None = None, min_side: int | None = None) -> np.ndarray:
     with Image.open(path) as img:
         if max_side and img.format == "JPEG":
             img.draft("RGB", (max_side, max_side))
@@ -140,9 +191,14 @@ def load_image(path: str, max_side: int | None = None, min_side: int | None = No
             bg.alpha_composite(img)
             img = bg
         img = img.convert("RGB")
-        if max_side and max(img.size) > max_side:
-            img.thumbnail((max_side, max_side), Image.LANCZOS)
-        return np.asarray(img).copy()
+        arr = np.asarray(img)
+    if max_side and max(arr.shape[:2]) > max_side:
+        import cv2
+
+        s = max_side / max(arr.shape[:2])
+        return cv2.resize(arr, (max(1, round(arr.shape[1] * s)), max(1, round(arr.shape[0] * s))),
+                          interpolation=cv2.INTER_AREA)
+    return arr.copy()
 
 
 def _natural_key(p: Path):

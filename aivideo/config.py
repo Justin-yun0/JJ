@@ -15,10 +15,11 @@ ASPECTS = {
 
 QUALITY = {
     # scale of the 1080p canvas, x264 crf, x264 preset. "veryfast" is ~3x faster than "fast" at 1080p for a
-    # barely visible difference at these CRFs, which matters for 10-minute videos.
-    "draft": {"scale": 0.5, "crf": 25, "preset": "superfast"},
-    "standard": {"scale": 1.0, "crf": 18, "preset": "veryfast"},
-    "high": {"scale": 1.0, "crf": 16, "preset": "medium"},
+    # barely visible difference at these CRFs, which matters for 10-minute videos. ``gpu``: the graphics
+    # chip's H.264 encoder may take over when this PC has a working one (high quality always uses x264).
+    "draft": {"scale": 0.5, "crf": 25, "preset": "superfast", "gpu": True},
+    "standard": {"scale": 1.0, "crf": 18, "preset": "veryfast", "gpu": True},
+    "high": {"scale": 1.0, "crf": 16, "preset": "medium", "gpu": False},
 }
 
 
@@ -35,6 +36,7 @@ class Settings:
     subtitle: str | None = None
     outro_text: str | None = None
     music: str = "auto"                 # auto (AI composed) | none | path to an audio file
+    folder_music: bool = True           # music=auto: use an audio file found among the inputs
     music_genre: str | None = None      # override the style's genre: edm|pop|cinematic|piano|lofi|acoustic
     music_change: str = "auto"          # auto | single | chapter  (new song for each chapter)
     music_volume: float = 1.0

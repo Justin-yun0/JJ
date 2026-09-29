@@ -221,7 +221,7 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         # 1. ingest ---------------------------------------------------------------
         prog("ingest", 0.0)
         visual, audio_files = scan_inputs(settings.inputs)
-        if settings.music == "auto" and audio_files:
+        if settings.music == "auto" and audio_files and settings.folder_music:
             settings.music = str(audio_files[0])
             log.info("입력 폴더의 음악을 사용합니다: %s", audio_files[0].name)
         items = ingest(visual)
@@ -296,6 +296,8 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         prog("edit", 1.0)
         tl.meta.update({"style": style.name, "aspect": aspect, "seed": seed, "plan_source": plan.source})
         # 8. render -----------------------------------------------------------------
+        prog("render", 0.0, "영상 렌더링 준비 중 (GPU 디코딩 확인)")
+        ffmpeg.prepare_hw_decode(sorted({c.path for c in tl.clips if c.kind == "video"}))
         silent = str(work / "video.mp4")
         render_video(tl, style, silent, str(work), settings.encoder(), settings.workers, lang, prog.stage("render"))
         # 9. audio -------------------------------------------------------------------

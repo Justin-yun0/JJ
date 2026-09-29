@@ -11,7 +11,9 @@
     "마지막에 '또 만나요' 문구", "구독 버튼 넣은 엔딩, 최종 화면 20초", "캠코더 감성, 날짜 스탬프", "흑백으로 영화처럼",
   ];
   let info = null;
-  let entries = [];           // {file, path}
+  let entries = [];           // dropped files to upload: {file, path}
+  let locals = [];            // folders/files on this PC, read in place: scan results {path, name, images, ...}
+  let upload = null;          // current upload session {id, done: Set} (reset whenever the dropped files change)
   let style = "auto";
   const picks = { intro_style: "auto", chapter_style: "auto", caption_style: "auto", look: "auto", outro_style: "auto" };
   let jobId = null, timer = null, remixFrom = null, lastJob = null, topicTouched = false, interpTimer = null;
@@ -160,6 +162,10 @@
     picker("pick-outro", "outro_style", "outro", o.outro_styles);
     renderStyles();
     summarize();
+    if (!info.picker) {
+      $("local-pick").querySelector(".row").classList.add("hidden");
+      $("local-pick").querySelector("p").textContent = "아래 칸에 폴더 경로를 붙여 넣으면 업로드 없이 그 자리에서 바로 읽습니다.";
+    }
     $("examples").innerHTML = EXAMPLES.map((e) => `<button type="button" class="chip-btn">${esc(e)}</button>`).join("");
     $("examples").querySelectorAll(".chip-btn").forEach((b) => b.addEventListener("click", () => {
       const t = $("request");
@@ -170,11 +176,70 @@
     loadHistory();
   }
 
-  // ------------------------------------------------------------------ files (incl. folders)
+  // ------------------------------------------------------------------ folders on this PC (no upload)
+  const fmtBytes = (b) => b >= 1e9 ? (b / 1e9).toFixed(1) + "GB" : b >= 1e6 ? Math.round(b / 1e6) + "MB" : Math.max(1, Math.round(b / 1e3)) + "KB";
+  function addLocal(data) {
+    const known = new Set(locals.flatMap((x) => x.paths || [x.path]));
+    const fresh = (data.sources || []).filter((src) => !known.has(src.path));
+    const files = fresh.filter((x) => x.kind === "file");
+    fresh.filter((x) => x.kind !== "file").forEach((src) => locals.push(src));
+    if (files.length === 1) locals.push(files[0]);
+    else if (files.length > 1) {             // files chosen together stay one row
+      const sum = (k) => files.reduce((a, x) => a + x[k], 0);
+      const dir = files[0].path.replace(/[\\/][^\\/]*$/, "");
+      locals.push({ kind: "files", name: `선택한 파일 ${files.length}개`, path: dir, paths: files.map((x) => x.path),
+        images: sum("images"), videos: sum("videos"), audio: sum("audio"), bytes: sum("bytes"), folders: [] });
+    }
+    renderLocals();
+  }
+  function renderLocals() {
+    const box = $("local-list");
+    box.classList.toggle("hidden", locals.length === 0);
+    const tot = locals.reduce((a, x) => ({ i: a.i + x.images, v: a.v + x.videos, m: a.m + x.audio, b: a.b + x.bytes }), { i: 0, v: 0, m: 0, b: 0 });
+    box.innerHTML = locals.map((x, k) => `<div class="src">
+        <span class="ico">${x.kind === "folder" ? "📁" : "🖼"}</span>
+        <div><b>${esc(x.name)}</b><span class="path" title="${esc(x.path)}">${esc(x.path)}</span>
+          <div class="counts">사진 ${x.images}장 · 영상 ${x.videos}개${x.audio ? ` · 음악 ${x.audio}개` : ""} · ${fmtBytes(x.bytes)}</div>
+          ${x.folders && x.folders.length > 1 ? `<div class="chaps">${x.folders.slice(0, 12).map((f) => `<span>${esc(f.name)}</span>`).join("")}</div>` : ""}
+        </div>
+        <button type="button" class="btn small ghost" data-k="${k}">빼기</button></div>`).join("") +
+      (locals.length > 1 ? `<div class="local-total">모두 합쳐 사진 ${tot.i}장 · 영상 ${tot.v}개 · ${fmtBytes(tot.b)}</div>` : "") +
+      (tot.i + tot.v > 0 ? `<div class="local-total">업로드 없이 이 위치에서 바로 읽습니다.</div>` : "");
+    box.querySelectorAll("button[data-k]").forEach((b) => b.addEventListener("click", () => { locals.splice(+b.dataset.k, 1); renderLocals(); }));
+    if (tot.m && $("music").value === "auto") { $("music").value = "file"; summarize(); }
+    updateGo();
+  }
+  async function pickLocal(mode, btn) {
+    $("err").classList.add("hidden");
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = "선택 창을 확인하세요...";
+    try {
+      const data = await api("/api/local/pick", { json: { mode } });
+      addLocal(data);
+    } catch (e) {
+      $("err").textContent = e.message; $("err").classList.remove("hidden");
+    } finally { btn.disabled = false; btn.textContent = label; }
+  }
+  $("pick-local-folder").onclick = () => pickLocal("folder", $("pick-local-folder"));
+  $("pick-local-files").onclick = () => pickLocal("files", $("pick-local-files"));
+  async function addPath() {
+    const v = $("local-path").value.trim();
+    if (!v) return;
+    $("err").classList.add("hidden");
+    try {
+      addLocal(await api("/api/local/scan", { json: { paths: v.split(/\n+/).map((x) => x.trim()).filter(Boolean) } }));
+      $("local-path").value = "";
+    } catch (e) { $("err").textContent = e.message; $("err").classList.remove("hidden"); }
+  }
+  $("add-path").onclick = addPath;
+  $("local-path").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addPath(); } });
+
+  // ------------------------------------------------------------------ dropped files (uploaded)
   function addEntry(file, path) {
     if (!(IMG.test(file.name) || VID.test(file.name) || AUD.test(file.name) || /^(image|video|audio)\//.test(file.type))) return;
     if (entries.some((x) => x.file.name === file.name && x.file.size === file.size && x.path === path)) return;
     entries.push({ file, path: path || "" });
+    upload = null;
   }
   function readEntry(entry, out) {
     return new Promise((resolve) => {
@@ -233,21 +298,23 @@
       }
       const x = document.createElement("button");
       x.className = "x"; x.type = "button"; x.textContent = "✕"; x.title = "빼기";
-      x.onclick = (e) => { e.preventDefault(); entries.splice(i, 1); render(); };
+      x.onclick = (e) => { e.preventDefault(); entries.splice(i, 1); upload = null; render(); };
       tile.appendChild(x);
       grid.appendChild(tile);
     });
     const sum = $("summary");
     sum.classList.toggle("hidden", entries.length === 0);
     const folders = new Set(entries.map((e) => e.path.split("/").slice(-2, -1)[0]).filter(Boolean));
-    sum.textContent = `사진 ${nImg}장 · 영상 ${nVid}개` + (nAud ? ` · 배경음악 ${nAud}개` : "") +
+    const bytes = entries.reduce((a, e) => a + e.file.size, 0);
+    sum.textContent = `올릴 파일: 사진 ${nImg}장 · 영상 ${nVid}개` + (nAud ? ` · 배경음악 ${nAud}개` : "") + ` · ${fmtBytes(bytes)}` +
       (folders.size > 1 ? ` · 폴더 ${folders.size}개 (폴더별 챕터 가능)` : "") + (entries.length > show.length ? ` · 미리보기는 ${show.length}개만 표시` : "");
     $("clear-files").classList.toggle("hidden", entries.length === 0);
     updateGo();
     if (nAud && $("music").value === "auto") { $("music").value = "file"; summarize(); }
   }
   function updateGo() {
-    const n = entries.filter((e) => !(AUD.test(e.file.name) || e.file.type.startsWith("audio/"))).length;
+    const n = entries.filter((e) => !(AUD.test(e.file.name) || e.file.type.startsWith("audio/"))).length +
+      locals.reduce((a, x) => a + x.images + x.videos, 0);
     $("go").disabled = !(remixFrom || n > 0);
   }
   const drop = $("drop");
@@ -260,7 +327,63 @@
     Array.from(e.target.files).forEach((f) => addEntry(f, f.webkitRelativePath || ""));
     e.target.value = ""; render();
   });
-  $("clear-files").onclick = () => { entries = []; render(); };
+  $("clear-files").onclick = () => { entries = []; upload = null; render(); };
+
+  // one streamed request per file, 3 at a time, each retried; a new click resumes where it stopped
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function uploadEntries(show) {
+    if (!upload) upload = { id: (await api("/api/uploads", { method: "POST" })).id, done: new Set() };
+    const used = new Set();
+    const items = entries.map((en, i) => {
+      let rel = (en.path || en.file.name).replace(/^\/+/, "");
+      if (used.has(rel)) rel = rel.replace(/([^/]+)$/, `${i}_$1`);
+      used.add(rel);
+      return { en, rel };
+    });
+    const total = items.reduce((a, it) => a + it.en.file.size, 0) || 1;
+    const loaded = new Map();
+    let doneBytes = 0, doneFiles = 0;
+    items.forEach((it) => { if (upload.done.has(it.rel)) { doneBytes += it.en.file.size; doneFiles++; } });
+    const report = () => {
+      let cur = doneBytes; loaded.forEach((v) => { cur += v; });
+      show(Math.min(1, cur / total), doneFiles, items.length, cur, total);
+    };
+    const put = (it) => new Promise((resolve, reject) => {
+      const f = it.en.file;
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", `/api/uploads/${upload.id}/file?path=${encodeURIComponent(it.rel)}&size=${f.size}&mtime=${f.lastModified || 0}`);
+      xhr.setRequestHeader("X-Requested-With", "aivideo");
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.upload.onprogress = (e) => { loaded.set(it.rel, e.loaded); report(); };
+      xhr.onload = () => {
+        loaded.delete(it.rel);
+        if (xhr.status < 300 || xhr.status === 415) {
+          doneBytes += f.size; doneFiles++; upload.done.add(it.rel); report(); resolve();
+        } else {
+          let d = {}; try { d = JSON.parse(xhr.responseText); } catch { }
+          const err = new Error(d.error || `오류 (${xhr.status})`); err.gone = xhr.status === 404; reject(err);
+        }
+      };
+      xhr.onerror = () => { loaded.delete(it.rel); report(); reject(new Error("연결이 끊겼습니다")); };
+      xhr.send(f);
+    });
+    const queue = items.filter((it) => !upload.done.has(it.rel));
+    const lane = async () => {
+      while (queue.length) {
+        const it = queue.shift();
+        for (let attempt = 0; ; attempt++) {
+          try { await put(it); break; } catch (e) {
+            if (e.gone) { upload = null; throw new Error("작업 폴더가 바뀌었습니다. [AI로 영상 만들기]를 한 번 더 눌러 주세요."); }
+            if (attempt >= 3) throw new Error(`"${it.en.file.name}"을(를) 올리지 못했습니다 (${e.message}). 다시 누르면 올린 파일은 건너뛰고 이어서 올립니다.`);
+            await sleep(1000 * 2 ** attempt);
+          }
+        }
+      }
+    };
+    report();
+    await Promise.all([lane(), lane(), lane()]);
+    return upload.id;
+  }
 
   // ------------------------------------------------------------------ request interpretation
   $("request").addEventListener("input", () => {
@@ -374,24 +497,18 @@
         showProgress();
         return;
       }
-      const fd = new FormData();
-      const paths = [], mtimes = [];
-      entries.forEach((en) => { fd.append("files", en.file, en.file.name); paths.push(en.path || ""); mtimes.push(en.file.lastModified || 0); });
-      fd.append("options", JSON.stringify(opts));
-      fd.append("paths", JSON.stringify(paths));
-      fd.append("mtimes", JSON.stringify(mtimes));
-      const data = await new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", "/api/jobs");
-        xhr.setRequestHeader("X-Requested-With", "aivideo");
-        xhr.upload.onprogress = (e) => { if (e.lengthComputable) $("go").textContent = `파일 준비 중... ${Math.round(e.loaded / e.total * 100)}%`; };
-        xhr.onload = () => {
-          let d = {}; try { d = JSON.parse(xhr.responseText); } catch { }
-          xhr.status < 300 ? resolve(d) : reject(new Error(d.error || "업로드 실패"));
-        };
-        xhr.onerror = () => reject(new Error("업로드 중 연결이 끊겼습니다."));
-        xhr.send(fd);
-      });
+      let uploadId = null;
+      if (entries.length) {
+        $("up-bar").classList.remove("hidden");
+        $("up-note").classList.remove("hidden");
+        $("up-note").textContent = "끌어다 놓은 파일을 작업 폴더로 복사하는 중입니다. 다음부터는 [📁 폴더 선택]을 쓰면 이 과정 없이 바로 시작해요.";
+        uploadId = await uploadEntries((p, nDone, n, cur, total) => {
+          $("go").textContent = `파일 올리는 중 ${Math.floor(p * 100)}% · ${nDone}/${n}개 · ${fmtBytes(cur)} / ${fmtBytes(total)}`;
+          $("up-bar").firstElementChild.style.width = (p * 100).toFixed(1) + "%";
+        });
+      }
+      $("go").textContent = "작업 준비 중...";
+      const data = await api("/api/jobs", { json: { options: opts, local: locals.flatMap((x) => x.paths || [x.path]), upload: uploadId } });
       jobId = data.id;
       showProgress();
     } catch (e) {
@@ -399,6 +516,8 @@
       $("err").classList.remove("hidden");
     } finally {
       $("go").textContent = "AI로 영상 만들기";
+      $("up-bar").classList.add("hidden");
+      $("up-note").classList.add("hidden");
       updateGo();
     }
   });

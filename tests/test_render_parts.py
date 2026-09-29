@@ -104,3 +104,57 @@ def test_looks_and_collage_source(tmp_path):
     src = CollageSource(clip, 640, 360, 30, lambda g: None)
     early, late = src.frame(0.0), src.frame(2.0)
     assert late.shape == (360, 640, 3) and late.std() > early.std() * 0.5
+
+
+# ---------------------------------------------------------------- speed work must not change the picture
+
+def test_rgba_warp_matches_three_channel_warp():
+    import cv2
+
+    from aivideo.render.sources import _rgb, _rgba
+
+    rng = np.random.default_rng(3)
+    canvas = cv2.resize(rng.integers(0, 255, (60, 100, 3), dtype=np.uint8), (1056, 594))
+    M = np.float32([[0.93, 0, -11.37], [0, 0.93, -7.81]])
+    ref = cv2.warpAffine(canvas, M, (960, 540), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    got = _rgb(cv2.warpAffine(_rgba(canvas), M, (960, 540), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE))
+    assert got.shape == ref.shape and int(np.abs(got.astype(int) - ref).max()) <= 1
+
+
+def test_look_saturation_matrix_and_halation_roi():
+    import cv2
+
+    from aivideo.render.grade import Look
+
+    rng = np.random.default_rng(5)
+    f = cv2.resize(rng.integers(0, 255, (27, 48, 3), dtype=np.uint8), (480, 270))
+    for sat in (0.0, 0.8, 1.25):
+        g = cv2.cvtColor(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
+        ref = g if sat == 0 else cv2.addWeighted(f, sat, g, 1 - sat, 0)
+        got = Look({"saturation": sat}, 480, 270).apply(f.copy(), 0)
+        assert int(np.abs(got.astype(int) - ref).max()) <= 1
+    look = Look({"halation": 0.8}, 480, 270)
+    dark = (f // 3).astype(np.uint8)
+    assert np.array_equal(look.apply(dark.copy(), 0), dark)                  # nothing bright: untouched
+    bright = dark.copy()
+    bright[100:140, 200:260] = 255
+    out = look.apply(bright.copy(), 0)
+    assert out[120, 230].tolist() == [255, 255, 255] and out[90, 230, 0] > bright[90, 230, 0]   # glow spills out
+    assert np.array_equal(out[:40, :80], bright[:40, :80])                    # far corners untouched
+
+
+def test_chunk_bounds_cover_the_video_and_snap_to_cuts():
+    from aivideo.render.compositor import chunk_bounds
+    from aivideo.timeline import Timeline
+
+    class C:
+        def __init__(self, s, e):
+            self.start, self.end = s, e
+
+    tl = Timeline.__new__(Timeline)
+    tl.fps, tl.clips = 30, [C(k * 4.0, k * 4.0 + 4.0) for k in range(30)]    # hard cuts every 4 s
+    tl.duration = 120.0
+    b = chunk_bounds(tl, 3)
+    assert b[0] == 0 and b[-1] == 3600 and all(y > x for x, y in zip(b, b[1:]))
+    assert 4 <= len(b) - 1 <= 12
+    assert all(x % 120 == 0 for x in b[1:-1])                                # every boundary on a cut

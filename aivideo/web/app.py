@@ -59,7 +59,9 @@ class Job:
     folder: Path
     settings: Settings
     options: dict = field(default_factory=dict)
-    media_dir: Path | None = None
+    inputs: list = field(default_factory=list)        # folders/files the video is made from (read in place)
+    owned: Path | None = None                         # upload folder the app created (never the user's own folders)
+    source: str = "upload"                            # upload | local
     status: str = "queued"          # queued | running | done | error | cancelled
     progress: float = 0.0
     stage: str = ""
@@ -80,7 +82,8 @@ class Job:
         return {"id": self.id, "status": self.status, "progress": round(self.progress, 4), "stage": self.stage,
                 "message": self.message, "error": self.error, "elapsed": round(elapsed, 1),
                 "eta": None if eta is None else round(eta), "result": self.result, "options": self.options,
-                "title": self.result.get("title", ""), "created": self.created, "n_files": self.n_files}
+                "title": self.result.get("title", ""), "created": self.created, "n_files": self.n_files,
+                "source": self.source}
 
 
 class JobManager:
@@ -150,6 +153,122 @@ def _safe_dir(part: str) -> str:
     return part[:60]
 
 
+MEDIA_EXT = IMAGE_EXT | VIDEO_EXT | AUDIO_EXT
+_UID = re.compile(r"^[0-9a-f]{16,32}$")
+SCAN_LIMIT = 20000          # files; a whole drive picked by mistake must not hang the app
+
+
+def scan_sources(paths: list[str]) -> dict:
+    """What a set of local folders/files contains (for the page, before anything is made)."""
+    sources, seen = [], set()
+    total = {"images": 0, "videos": 0, "audio": 0, "bytes": 0}
+    music = None
+    for raw in paths:
+        p = Path(str(raw).strip().strip('"').strip("'")).expanduser()
+        if not str(raw).strip() or not p.exists():
+            raise ValueError(f"찾을 수 없는 경로입니다: {raw}")
+        p = p.resolve()
+        if str(p) in seen:
+            continue
+        seen.add(str(p))
+        info = {"path": str(p), "name": p.name or str(p), "kind": "folder" if p.is_dir() else "file",
+                "images": 0, "videos": 0, "audio": 0, "bytes": 0, "folders": []}
+        files = []
+        if p.is_dir():
+            sub = {}
+            for n, q in enumerate(p.rglob("*")):
+                if n > SCAN_LIMIT * 3:
+                    raise ValueError("폴더가 너무 큽니다 (파일 수만 개 이상). 영상에 쓸 사진·영상이 든 폴더만 골라 주세요.")
+                if q.is_file() and not q.name.startswith(".") and q.suffix.lower() in MEDIA_EXT:
+                    files.append(q)
+                    rel = q.relative_to(p).parts
+                    if len(rel) > 1:
+                        sub[rel[0]] = sub.get(rel[0], 0) + 1
+            info["folders"] = [{"name": k, "files": v} for k, v in sorted(sub.items())][:40]
+        elif p.suffix.lower() in MEDIA_EXT:
+            files.append(p)
+        for q in files:
+            ext = q.suffix.lower()
+            kind = "images" if ext in IMAGE_EXT else "videos" if ext in VIDEO_EXT else "audio"
+            info[kind] += 1
+            if kind == "audio" and music is None:
+                music = str(q)
+            try:
+                info["bytes"] += q.stat().st_size
+            except OSError:
+                pass
+        for k in total:
+            total[k] += info[k]
+        sources.append(info)
+    if total["images"] + total["videos"] > SCAN_LIMIT:
+        raise ValueError(f"사진·영상이 너무 많습니다 ({total['images'] + total['videos']}개). {SCAN_LIMIT}개 이하로 골라 주세요.")
+    return {"sources": sources, "total": total, "music": music}
+
+
+_PICK_LOCK = threading.Lock()
+_TK_DIALOG = r"""
+import json, sys
+import tkinter as tk
+from tkinter import filedialog
+mode = sys.argv[1]
+root = tk.Tk()
+root.withdraw()
+try:
+    root.attributes("-topmost", True)
+    root.lift()
+    root.focus_force()
+except Exception:
+    pass
+root.update()
+if mode == "folder":
+    p = filedialog.askdirectory(parent=root, title="영상으로 만들 사진·영상 폴더를 고르세요", mustexist=True)
+    out = [p] if p else []
+else:
+    exts = " ".join("*" + e for e in sys.argv[2].split(","))
+    ps = filedialog.askopenfilenames(parent=root, title="사진·영상 파일을 고르세요 (Ctrl/Shift로 여러 개)",
+                                     filetypes=[("사진 · 영상 · 음악", exts), ("모든 파일", "*.*")])
+    out = list(ps or [])
+root.destroy()
+sys.stdout.write(json.dumps(out))
+"""
+
+
+def native_pick(mode: str) -> list[str]:
+    """Open this PC's own folder/file chooser (the app runs on the same computer), so photos and videos
+    are read where they are: nothing is uploaded or copied. Raises RuntimeError when no chooser exists."""
+    import subprocess
+    import sys
+
+    if not _PICK_LOCK.acquire(blocking=False):
+        raise RuntimeError("이미 선택 창이 열려 있습니다. 작업 표시줄에서 창을 찾아 주세요.")
+    try:
+        if sys.platform == "darwin":
+            script = ('POSIX path of (choose folder with prompt "영상으로 만들 폴더를 고르세요")' if mode == "folder" else
+                      'set fs to choose file with prompt "사진·영상 파일을 고르세요" with multiple selections allowed\n'
+                      'set out to ""\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nout')
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=1800)
+            if r.returncode != 0:
+                return []          # cancelled
+            return [x for x in r.stdout.splitlines() if x.strip()]
+        exts = ",".join(sorted(MEDIA_EXT))
+        r = subprocess.run([sys.executable, "-c", _TK_DIALOG, mode, exts], capture_output=True, timeout=1800,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.decode("utf-8", "replace")[-300:] or "선택 창을 열 수 없습니다")
+        return [str(Path(x)) for x in json.loads(r.stdout.decode("utf-8") or "[]")]
+    except subprocess.TimeoutExpired:
+        return []
+    finally:
+        _PICK_LOCK.release()
+
+
+def picker_available() -> bool:
+    import importlib.util
+    import sys
+
+    return sys.platform == "darwin" or importlib.util.find_spec("tkinter") is not None
+
+
 def clean_options(raw: dict) -> dict:
     """Validate everything coming from the browser; unknown values fall back to 'auto'."""
     out = {}
@@ -200,6 +319,7 @@ def settings_from(opts: dict, inputs: list[str], output: str, music_file: str | 
         outro_style=opts["outro_style"], endscreen=opts["endscreen"] or 0.0, music_change=opts["music_change"],
         letterbox=opts["letterbox"], grain=opts["grain"], date_stamp=opts["date_stamp"], collage=opts["collage"],
         timelapse=opts["timelapse"], slow_motion=opts["slow_motion"], quiet=True,
+        folder_music=False,           # "AI 자동 작곡" means composed music even when the folder holds an mp3
     )
     if s.style == "auto" and s.aspect == "9:16" and not s.request:
         s.style = "shorts"
@@ -215,19 +335,60 @@ def settings_from(opts: dict, inputs: list[str], output: str, music_file: str | 
     return s
 
 
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+
+
 def _require_local_request():
     # state-changing calls must come from our own page (blocks cross-site form posts to localhost)
     if request.headers.get("X-Requested-With") != "aivideo":
         abort(400)
 
 
+def _uploads_root() -> Path:
+    return WORKSPACE / "uploads"
+
+
+def _media_root(media: Path) -> Path:
+    """A dropped folder keeps its name: when everything sits in one top folder, that folder is the input
+    (its name becomes the title, its sub-folders the chapters)."""
+    entries = [e for e in media.iterdir() if not e.name.startswith(".") and not e.name.endswith(".part")
+               and (e.is_file() or any(f.is_file() for f in e.rglob("*")))]
+    if len(entries) == 1 and entries[0].is_dir():
+        return entries[0]
+    return media
+
+
+def cleanup_uploads(max_age_h: float = 48.0) -> None:
+    """Uploads that never became a video (browser closed mid-way) are removed after two days."""
+    root = _uploads_root()
+    if not root.exists():
+        return
+    now = time.time()
+    for d in root.iterdir():
+        try:
+            if (d / ".incomplete").exists() and now - d.stat().st_mtime > max_age_h * 3600:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def create_app() -> Flask:
     load_env()
     app = Flask(__name__, static_folder=str(WEB_DIR / "static"), static_url_path="/static")
-    app.config["MAX_CONTENT_LENGTH"] = 40 * 1024 ** 3
+    app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 ** 3        # per file: uploads are one request per file
     manager = JobManager()
     WORKSPACE.mkdir(parents=True, exist_ok=True)
+    cleanup_uploads()
     app.extensions["aivideo"] = {"manager": manager}
+
+    @app.before_request
+    def only_this_computer():
+        # the page can read local folders: refuse requests addressed to any other host name
+        # (a web page that points its own domain at 127.0.0.1 must not be able to use this app)
+        host = request.host or ""
+        name = host.split("]")[0] + "]" if host.startswith("[") else host.rsplit(":", 1)[0]
+        if name not in LOCAL_HOSTS and name not in app.config.get("EXTRA_HOSTS", ()):
+            abort(403)
 
     @app.after_request
     def headers(resp):
@@ -261,7 +422,123 @@ def create_app() -> Flask:
         data["options"] = options_catalog()
         data["accept"] = sorted(IMAGE_EXT | VIDEO_EXT | AUDIO_EXT)
         data["workspace"] = str(WORKSPACE)
+        data["picker"] = picker_available()
         return jsonify(data)
+
+    # ---- photos/videos read in place (no upload) ------------------------------------------
+    @app.post("/api/local/pick")
+    def local_pick():
+        _require_local_request()
+        body = request.get_json(silent=True) or {}
+        mode = "files" if body.get("mode") == "files" else "folder"
+        try:
+            paths = native_pick(mode)
+        except Exception as exc:
+            log.warning("선택 창 오류: %s", exc)
+            return jsonify({"error": "이 PC에서 선택 창을 열 수 없습니다. 폴더 경로를 붙여 넣거나 파일을 끌어다 놓아 주세요.",
+                            "detail": str(exc)[:300]}), 501
+        if not paths:
+            return jsonify({"paths": [], "sources": [], "total": {}})
+        try:
+            data = scan_sources(paths)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        data["paths"] = [x["path"] for x in data["sources"]]
+        return jsonify(data)
+
+    @app.post("/api/local/scan")
+    def local_scan():
+        _require_local_request()
+        body = request.get_json(silent=True) or {}
+        paths = [str(x) for x in (body.get("paths") or [])][:200]
+        if not paths:
+            return jsonify({"error": "폴더나 파일 경로를 입력해 주세요."}), 400
+        try:
+            data = scan_sources(paths)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        data["paths"] = [x["path"] for x in data["sources"]]
+        return jsonify(data)
+
+    # ---- browser uploads: one streamed request per file (resumable, no size/count limits) ----
+    @app.post("/api/uploads")
+    def new_upload():
+        _require_local_request()
+        uid = uuid.uuid4().hex
+        d = _uploads_root() / uid / "media"
+        d.mkdir(parents=True)
+        (d.parent / ".incomplete").touch()
+        return jsonify({"id": uid})
+
+    def _upload_dir(uid: str) -> Path:
+        if not _UID.match(uid or ""):
+            abort(404)
+        d = _uploads_root() / uid / "media"
+        if not d.is_dir():
+            abort(404)
+        return d
+
+    def _upload_target(media: Path, rel: str) -> Path:
+        parts = [p for p in re.split(r"[\\/]+", rel or "") if p and p not in (".", "..")]
+        if not parts:
+            abort(400)
+        name = _safe_name(parts[-1])
+        if Path(name).suffix.lower() not in MEDIA_EXT:
+            abort(415)
+        subdirs = [d for d in (_safe_dir(x) for x in parts[:-1][:3]) if d]
+        return media.joinpath(*subdirs, name)
+
+    @app.get("/api/uploads/<uid>")
+    def upload_state(uid):
+        media = _upload_dir(uid)
+        done = {}
+        for f in media.rglob("*"):
+            if f.is_file() and not f.name.endswith(".part"):
+                done[f.relative_to(media).as_posix()] = f.stat().st_size
+        return jsonify({"id": uid, "files": done})
+
+    @app.put("/api/uploads/<uid>/file")
+    def upload_file(uid):
+        _require_local_request()
+        media = _upload_dir(uid)
+        dest = _upload_target(media, request.args.get("path", ""))
+        try:
+            size = int(request.args.get("size", "-1"))
+        except ValueError:
+            size = -1
+        k = 2
+        while dest.exists() and size >= 0 and dest.stat().st_size != size:     # a different file, same cleaned name
+            base = dest.stem.rsplit("~", 1)[0] if k > 2 else dest.stem
+            dest = dest.with_name(f"{base}~{k}{dest.suffix}")
+            k += 1
+        if dest.exists():
+            return jsonify({"ok": True, "size": dest.stat().st_size, "skipped": True})
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + ".part")
+        written = 0
+        try:
+            with open(part, "wb") as fh:
+                stream = request.stream
+                while True:
+                    chunk = stream.read(1 << 20)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    written += len(chunk)
+        except Exception as exc:
+            part.unlink(missing_ok=True)
+            return jsonify({"error": f"파일을 받는 중 끊겼습니다: {exc}"}), 400
+        if size >= 0 and written != size:
+            part.unlink(missing_ok=True)
+            return jsonify({"error": f"파일이 끝까지 오지 않았습니다 ({written}/{size} 바이트)"}), 400
+        os.replace(part, dest)
+        try:
+            ts = float(request.args.get("mtime", "0")) / 1000.0
+            if 946684800 < ts < time.time() + 86400:
+                os.utime(dest, (ts, ts))
+        except (TypeError, ValueError, OSError):
+            pass
+        return jsonify({"ok": True, "size": written})
 
     @app.post("/api/settings")
     def save_settings():
@@ -328,61 +605,35 @@ def create_app() -> Flask:
 
     @app.post("/api/jobs")
     def create_job():
+        """A new video from photos/videos read in place ({"local": [paths]}) or from an upload ({"upload": id})."""
         _require_local_request()
-        files = request.files.getlist("files")
-        if not files:
-            return jsonify({"error": "사진이나 영상을 올려주세요."}), 400
-        try:
-            opts = clean_options(json.loads(request.form.get("options") or "{}"))
-            paths = json.loads(request.form.get("paths") or "[]")
-            mtimes = json.loads(request.form.get("mtimes") or "[]")
-        except (ValueError, TypeError):
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
             return jsonify({"error": "잘못된 요청입니다."}), 400
+        opts = clean_options(body.get("options") or {})
         jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
-        folder = WORKSPACE / "jobs" / jid
-        media_dir = folder / "media"
-        out_dir = folder / "output"
-        media_dir.mkdir(parents=True)
-        out_dir.mkdir(parents=True)
-        # folder uploads keep their sub-folders (chapter names); a shared top folder becomes the input root
-        rels = []
-        for k, f in enumerate(files):
-            rel = str(paths[k]) if k < len(paths) and paths[k] else (f.filename or f"file{k}")
-            parts = [p for p in re.split(r"[\\/]+", rel) if p and p not in (".", "..")]
-            rels.append(parts or [f"file{k}"])
-        tops = {p[0] for p in rels if len(p) > 1}
-        common = next(iter(tops)) if len(tops) == 1 and all(len(p) > 1 for p in rels) else None
-        root = media_dir / _safe_dir(common) if common and _safe_dir(common) else media_dir
-        n_visual, music_path = 0, None
-        for k, (f, parts) in enumerate(zip(files, rels)):
-            name = _safe_name(parts[-1])
-            ext = Path(name).suffix.lower()
-            if ext in AUDIO_EXT:
-                music_path = folder / ("music" + ext)
-                f.save(music_path)
-                continue
-            if ext not in IMAGE_EXT and ext not in VIDEO_EXT:
-                continue
-            subdirs = [_safe_dir(x) for x in (parts[1:-1] if common else parts[:-1])][:2]
-            dest_dir = root.joinpath(*[d for d in subdirs if d])
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            dest = dest_dir / name
-            if dest.exists():
-                dest = dest_dir / f"{Path(name).stem}_{k}{ext}"
-            f.save(dest)
-            n_visual += 1
-            if k < len(mtimes):
-                try:
-                    ts = float(mtimes[k]) / 1000.0
-                    if 946684800 < ts < time.time() + 86400:
-                        os.utime(dest, (ts, ts))
-                except (TypeError, ValueError, OSError):
-                    pass
+        owned, inputs = None, [str(x) for x in (body.get("local") or [])][:200]
+        if body.get("upload"):
+            media = _upload_dir(str(body["upload"]))
+            owned = media.parent
+            inputs.append(str(_media_root(media)))
+        if not inputs:
+            return jsonify({"error": "사진이나 영상을 골라 주세요."}), 400
+        try:
+            scan = scan_sources(inputs)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        inputs = [x["path"] for x in scan["sources"]]
+        source = "upload" if owned is not None and len(inputs) == 1 else "local"
+        n_visual = scan["total"]["images"] + scan["total"]["videos"]
         if n_visual == 0:
-            shutil.rmtree(folder, ignore_errors=True)
             return jsonify({"error": "지원되는 사진/영상 파일이 없습니다."}), 400
-        s = settings_from(opts, [str(root)], str(out_dir / "AI_편집_영상.mp4"), str(music_path) if music_path else None)
-        job = Job(jid, folder, s, options=opts, media_dir=root, n_files=n_visual)
+        if owned is not None:
+            (owned / ".incomplete").unlink(missing_ok=True)
+        folder = WORKSPACE / "jobs" / jid
+        (folder / "output").mkdir(parents=True)
+        s = settings_from(opts, inputs, str(folder / "output" / "AI_편집_영상.mp4"), scan["music"])
+        job = Job(jid, folder, s, options=opts, inputs=inputs, owned=owned, source=source, n_files=n_visual)
         manager.submit(job)
         return jsonify({"id": jid})
 
@@ -390,15 +641,16 @@ def create_app() -> Flask:
     def remix(jid):
         _require_local_request()
         old = manager.jobs.get(jid)
-        if not old or not old.media_dir or not old.media_dir.exists():
-            return jsonify({"error": "원본 파일이 없어 다시 만들 수 없습니다. 새로 올려 주세요."}), 410
+        if not old or not old.inputs or not all(Path(p).exists() for p in old.inputs):
+            return jsonify({"error": "원본 사진·영상을 찾을 수 없어 다시 만들 수 없습니다. 새로 골라 주세요."}), 410
         opts = clean_options(request.get_json(silent=True) or {})
         nid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         folder = WORKSPACE / "jobs" / nid
         (folder / "output").mkdir(parents=True)
-        music_file = next((str(p) for p in old.folder.glob("music.*")), None)
-        s = settings_from(opts, [str(old.media_dir)], str(folder / "output" / "AI_편집_영상.mp4"), music_file)
-        job = Job(nid, folder, s, options=opts, media_dir=old.media_dir, n_files=old.n_files)
+        music_file = old.settings.music if old.settings.music not in ("auto", "none", "", None) else None
+        s = settings_from(opts, list(old.inputs), str(folder / "output" / "AI_편집_영상.mp4"), music_file)
+        job = Job(nid, folder, s, options=opts, inputs=list(old.inputs), owned=old.owned, source=old.source,
+                  n_files=old.n_files)
         manager.submit(job)
         return jsonify({"id": nid})
 
@@ -433,17 +685,14 @@ def create_app() -> Flask:
             abort(404)
         if job.status in ("queued", "running"):
             return jsonify({"error": "진행 중인 작업은 먼저 취소해 주세요."}), 409
-        # remakes share the original upload folder: keep it while another job still uses it
-        in_use = any(j is not job and j.media_dir == job.media_dir for j in manager.jobs.values())
-        if in_use:
-            shutil.rmtree(job.folder / "output", ignore_errors=True)
-        else:
-            shutil.rmtree(job.folder, ignore_errors=True)
-            if job.media_dir and job.media_dir.exists():
-                owner = job.media_dir
-                while owner.parent != WORKSPACE / "jobs" and owner.parent != owner:
-                    owner = owner.parent
-                shutil.rmtree(owner, ignore_errors=True)       # the job that uploaded the files
+        shutil.rmtree(job.folder, ignore_errors=True)             # this video's outputs
+        # uploaded copies go when no other video (a remake) still uses them; folders read in place
+        # (the creator's own photos) are never touched
+        owned = job.owned
+        if owned is not None and not any(j is not job and j.owned == owned for j in manager.jobs.values()):
+            root = _uploads_root().resolve()
+            if owned.resolve().parent == root:
+                shutil.rmtree(owned, ignore_errors=True)
         manager.jobs.pop(jid, None)
         return jsonify({"ok": True})
 
@@ -468,6 +717,8 @@ def create_app() -> Flask:
 def run(host: str = "127.0.0.1", port: int = 7860, open_browser: bool = True):
     setup_logging(False)
     app = create_app()
+    if host not in ("127.0.0.1", "localhost", "0.0.0.0", "::"):
+        app.config["EXTRA_HOSTS"] = {host}
     url = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}"
     print(f"\n  JJ AI 영상 스튜디오 v{__version__}\n  브라우저에서 열기: {url}\n  작업 폴더: {WORKSPACE}\n  종료: Ctrl+C\n")
     if not get_key("YOUTUBE_API_KEY"):

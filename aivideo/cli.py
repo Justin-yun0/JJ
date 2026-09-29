@@ -198,6 +198,16 @@ def cmd_doctor(a) -> int:
     print(f"[{'OK' if yt else '--'}] 유튜브 학습: " + (f"키 {mask(yt)} · 오늘 사용량 약 {quota_used()}/10000 "
                                                      "(확인: python -m aivideo youtube --check)" if yt else
                                                      "키 없음 - python -m aivideo youtube --set-key <키> 또는 웹 화면 [설정]"))
+    try:
+        from .config import QUALITY
+
+        cpu = os.cpu_count() or 2
+        sessions = max(1, min(6, cpu - 1)) if cpu >= 3 else 1
+        enc = ffmpeg.pick_encoder(QUALITY["standard"], 1920, 1080, 30, sessions)
+        gpu = enc.get("codec") != "libx264"
+        print(f"[{'OK' if gpu else '--'}] 그래픽카드 인코딩: " + (enc["codec"] if gpu else "사용 안 함 (CPU x264로 인코딩)"))
+    except Exception as exc:
+        print(f"[--] 그래픽카드 인코딩 확인 실패: {exc}")
     print(f"CPU {os.cpu_count()}코어 · 버전 {__version__}")
     return 0 if ok else 1
 

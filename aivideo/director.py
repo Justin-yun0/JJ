@@ -315,11 +315,13 @@ class Director:
     def _folder_of(self, item: MediaItem) -> str:
         try:
             p = Path(item.path).parent
-            roots = [Path(x).expanduser().resolve() for x in (self.settings.inputs or [])]
+            roots = [r for r in (Path(x).expanduser().resolve() for x in (self.settings.inputs or [])) if r.is_dir()]
             rp = p.resolve()
             for r in roots:
-                if r.is_dir() and rp != r and r in rp.parents:
+                if rp != r and r in rp.parents:
                     return rp.relative_to(r).parts[0]
+                if rp == r and len(roots) >= 2:      # several folders picked one by one: each is a chapter
+                    return r.name
         except (OSError, ValueError):
             pass
         return ""
