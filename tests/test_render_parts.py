@@ -180,3 +180,28 @@ def test_emoji_stickers_and_transition_animations():
     from aivideo.youtube.emoji import emoji_stats
     st = emoji_stats(["도쿄 여행 🗼✨", "오사카 먹방", "후쿠오카 🍜 브이로그"])
     assert abs(st["emoji_share"] - 0.667) < 0.01 and "✨" in st["emojis"]
+
+
+def test_caption_variety_and_creator_edits():
+    from types import SimpleNamespace
+
+    from aivideo.ai.request import parse_request
+    from aivideo.render import fx
+    from aivideo.render.overlays import TextLayer
+    from aivideo.styles import get_style
+    from aivideo.timeline import TextEvent
+
+    evs = [TextEvent("story", k * 3.0, k * 3.0 + 2.5, f"오늘의 기록 {k}번째 장면") for k in range(8)]
+    tl = SimpleNamespace(texts=list(evs), width=640, height=360, duration=30.0, clips=[], transitions=[], meta={})
+    assert fx.vary_captions(tl, "viral", None, seed=1) == 8
+    poses = [e.extra["pos"] for e in tl.texts]
+    assert len(set(poses)) == 4 and all(a != b for a, b in zip(poses, poses[1:]))
+    layer = TextLayer(tl, get_style("viral"), 640, 360)
+    for e in tl.texts:
+        frame = np.zeros((360, 640, 3), np.uint8)
+        layer.draw(frame, e.start + 0.8)
+        assert frame.any(), e.extra
+    k0, k1 = f"story:{tl.texts[0].start:.2f}", f"story:{tl.texts[1].start:.2f}"
+    assert fx.apply_caption_edits(tl, {k0: "직접 쓴 자막", k1: ""}) == 2
+    assert tl.texts[0].text == "직접 쓴 자막" and len(tl.texts) == 7
+    assert parse_request("자막 다양하게", "ko").to_dict()["settings"]["caption_variety"] is True

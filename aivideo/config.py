@@ -81,6 +81,8 @@ class Settings:
     slow_motion: bool | None = None
     stickers: bool | None = None         # emoji stickers (None = style + YouTube trend)
     transition_fx: bool | None = None    # animations over cuts (None = style default)
+    caption_variety: bool | None = None  # captions change position/animation/size (None = style)
+    caption_edits: dict = field(default_factory=dict)   # "kind:start" -> text the creator wrote ("" = remove)
     keep_temp: bool = False
     verbose: bool = False
     quiet: bool = False                 # only warnings on the console (CLI progress bar mode)

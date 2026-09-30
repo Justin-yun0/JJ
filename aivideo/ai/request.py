@@ -455,6 +455,12 @@ def parse_request(text: str, lang: str = "ko") -> Interpretation:
         if re.search(r"레터\s*박스|시네마\s*바|위아래\s*검|letterbox", clause, re.I):
             s["letterbox"] = not _neg(clause, r"레터\s*박스|시네마\s*바|letterbox")
             hit = True
+        if re.search(r"자막\s*(을|이|를|은)?\s*(다양|여러\s*가지|다채|변화)", clause):
+            s["caption_variety"] = True
+            hit = True
+        elif re.search(r"자막\s*(을|이|를|은)?\s*(통일|일정|한\s*가지|똑같이)", clause):
+            s["caption_variety"] = False
+            hit = True
         if re.search(r"이모지|이모티콘|스티커|emoji|sticker", clause, re.I):
             s["stickers"] = not _neg(clause, r"이모지|이모티콘|스티커|emoji|sticker")
             hit = True
@@ -596,7 +602,7 @@ def describe(s: dict, topic: str = "") -> list[str]:
     if "endscreen" in s:
         notes.append(f"유튜브 최종 화면 공간: {int(s['endscreen'])}초" if s["endscreen"] else "최종 화면 공간: 없음")
     labels = {"letterbox": "레터박스", "grain": "필름 그레인", "date_stamp": "날짜 스탬프", "timelapse": "타임랩스",
-              "collage": "분할 화면", "slow_motion": "슬로모션", "sfx": "효과음", "stickers": "이모지 스티커",
+              "collage": "분할 화면", "slow_motion": "슬로모션", "sfx": "효과음", "stickers": "이모지 스티커", "caption_variety": "자막 다양화",
               "transition_fx": "전환 애니메이션"}
     for k, lab in labels.items():
         if k in s:

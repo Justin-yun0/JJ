@@ -43,7 +43,7 @@ CHOICES = {
 }
 NUMS = {"duration": (5.0, MAX_DURATION), "pace": (0.6, 1.6), "caption_size": (0.6, 1.6), "music_volume": (0.0, 2.0),
         "original_audio": (0.0, 1.5), "endscreen": (0.0, 20.0)}
-TRISTATE = ("letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion", "stickers", "transition_fx")
+TRISTATE = ("letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion", "stickers", "transition_fx", "caption_variety")
 BOOLS = ("intro", "outro", "sfx", "youtube", "thumbnail")
 TEXTS = {"title": 40, "subtitle": 40, "outro_text": 40, "request": 2000, "youtube_topic": 40}
 OUTPUT_KINDS = ("video", "srt", "youtube", "thumbnail", "thumbnail_2", "thumbnail_3")
@@ -128,7 +128,7 @@ class JobManager:
                 job.result = {
                     "title": res.title, "style": res.style, "duration": round(res.duration, 1), "music": res.music,
                     "ai": res.plan_source, "stats": res.stats, "files": files, "package": res.package,
-                    "request": res.request, "learned": res.learned, "notes": res.notes, "chapters": res.chapters,
+                    "request": res.request, "learned": res.learned, "notes": res.notes, "chapters": res.chapters, "captions": res.captions,
                 }
                 if res.youtube and Path(res.youtube).exists():
                     job.result["youtube_text"] = Path(res.youtube).read_text(encoding="utf-8")
@@ -321,7 +321,7 @@ def settings_from(opts: dict, inputs: list[str], output: str, music_file: str | 
         outro_style=opts["outro_style"], endscreen=opts["endscreen"] or 0.0, music_change=opts["music_change"],
         letterbox=opts["letterbox"], grain=opts["grain"], date_stamp=opts["date_stamp"], collage=opts["collage"],
         timelapse=opts["timelapse"], slow_motion=opts["slow_motion"], quiet=True,
-        stickers=opts["stickers"], transition_fx=opts["transition_fx"],
+        stickers=opts["stickers"], transition_fx=opts["transition_fx"], caption_variety=opts["caption_variety"],
         folder_music=False,           # "AI 자동 작곡" means composed music even when the folder holds an mp3
     )
     if s.style == "auto" and s.aspect == "9:16" and not s.request:
@@ -646,12 +646,18 @@ def create_app() -> Flask:
         old = manager.jobs.get(jid)
         if not old or not old.inputs or not all(Path(p).exists() for p in old.inputs):
             return jsonify({"error": "원본 사진·영상을 찾을 수 없어 다시 만들 수 없습니다. 새로 골라 주세요."}), 410
-        opts = clean_options(request.get_json(silent=True) or {})
+        body = request.get_json(silent=True) or {}
+        opts = clean_options(body)
         nid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         folder = WORKSPACE / "jobs" / nid
         (folder / "output").mkdir(parents=True)
         music_file = old.settings.music if old.settings.music not in ("auto", "none", "", None) else None
         s = settings_from(opts, list(old.inputs), str(folder / "output" / "AI_편집_영상.mp4"), music_file)
+        edits = body.get("caption_edits")
+        if isinstance(edits, dict):       # captions rewritten on the result page
+            s.caption_edits = {str(k)[:40]: str(v)[:200] for k, v in list(edits.items())[:500]}
+        if body.get("same_edit"):         # same seed -> the same edit, only the captions change
+            s.seed = (old.result.get("stats") or {}).get("seed")
         job = Job(nid, folder, s, options=opts, inputs=list(old.inputs), owned=old.owned, source=old.source,
                   n_files=old.n_files)
         manager.submit(job)

@@ -325,3 +325,59 @@ def plan_fx(tl, items, style_name: str, settings, hints=None, seed: int = 0) -> 
     if fx:
         notes.append(f"전환 애니메이션 {len(fx)}회")
     return notes
+
+
+# --------------------------------------------------------------------------- captions
+
+EDITABLE = ("title", "hook", "chapter", "story", "speech", "outro")
+VARIETY = {"viral": 2, "shorts": 2, "lofi": 0, "memories": 0, "cinematic": 0}
+
+
+def vary_captions(tl, style_name: str, settings=None, seed: int = 0) -> int:
+    """Give each story caption its own look like edited vlogs do: position (bottom / left / top / right),
+    entrance animation, size, one emphasised word, and for lively styles a box or a slight tilt.
+    Spoken-word subtitles keep one steady look for readability."""
+    want = getattr(settings, "caption_variety", None) if settings is not None else None
+    if want is False:
+        return 0
+    level = 2 if want is True else VARIETY.get(style_name, 1)
+    rng = np.random.default_rng(seed + 17)
+    portrait = tl.height > tl.width
+    poses = ["bottom", "top"] if portrait else ["bottom", "left", "top"] + (["right"] if level >= 2 else [])
+    if level == 0:
+        poses = ["bottom", "left"] if not portrait else ["bottom"]
+    anims = [["fade", "rise"], ["pop", "slide", "rise", "typewriter"], ["pop", "slide", "typewriter", "pop"]][level]
+    order = [str(x) for x in rng.permutation(poses)]
+    n = 0
+    for e in sorted((e for e in tl.texts if e.kind == "story"), key=lambda e: e.start):
+        v = {"pos": order[n % len(order)], "anim": str(rng.choice(anims)),
+             "scale": float(rng.uniform(0.92, 1.12 if level < 2 else 1.3))}
+        words = e.text.split()
+        if len(words) >= 2 and level > 0 and rng.random() < (0.4 if level < 2 else 0.75):
+            v["emph"] = int(rng.integers(len(words)))
+        if level >= 2:
+            if rng.random() < 0.35:
+                v["box"] = [0, 0, 0, 170]
+            v["tilt"] = float(rng.uniform(-4, 4))
+        e.extra = {**(e.extra or {}), **v}
+        n += 1
+    return n
+
+
+def apply_caption_edits(tl, edits: dict) -> int:
+    """Captions the creator rewrote (key "kind:start" -> new text; empty text removes the caption)."""
+    if not edits:
+        return 0
+    n, keep = 0, []
+    for e in tl.texts:
+        k = f"{e.kind}:{e.start:.2f}"
+        if e.kind in EDITABLE and k in edits:
+            n += 1
+            new = str(edits[k]).strip()
+            if not new:
+                continue
+            if new != e.text:
+                e.text, e.words = new, []
+        keep.append(e)
+    tl.texts = keep
+    return n

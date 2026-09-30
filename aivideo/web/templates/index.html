@@ -197,6 +197,7 @@
           <label class="opt">슬로모션<select id="slow_motion" class="tri-sel"></select></label>
           <label class="opt">이모지 스티커<select id="stickers" class="tri-sel"></select></label>
           <label class="opt">전환 애니메이션<select id="transition_fx" class="tri-sel"></select></label>
+          <label class="opt">자막 다양하게<select id="caption_variety" class="tri-sel"></select></label>
         </div>
       </details>
 
@@ -331,6 +332,11 @@
         <h3>편집 내역</h3>
         <div id="r-request" class="tags"></div>
         <ul id="r-notes" class="bullets"></ul>
+        <details id="cap-edit" class="cap-edit hidden"><summary>✏️ 자막 직접 편집</summary>
+          <p class="muted small">문구를 고치거나 칸을 비우면(삭제) 같은 편집·음악 그대로 자막만 바꿔 다시 렌더링합니다.</p>
+          <div id="cap-list" class="cap-list"></div>
+          <button id="cap-apply" class="btn primary" type="button">자막 수정해서 다시 렌더링</button>
+        </details>
         <div id="r-chapters"></div>
         <div id="r-learned"></div>
       </div>
