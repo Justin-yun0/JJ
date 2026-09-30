@@ -15,6 +15,7 @@ from ..timeline import Timeline
 from ..utils import ease_out_cubic, log, quiet_opencv
 from . import transitions
 from .grade import Look, clip_lut
+from .fx import TransitionFx
 from .overlays import TextLayer
 from .sources import make_source
 
@@ -31,6 +32,7 @@ class Renderer:
         self.look = Look(tl.grade, self.W, self.H, seed=7)
         self.text = TextLayer(tl, style, self.W, self.H, lang)
         self.text.letterbox_bar = self.look.bar
+        self.tfx = TransitionFx(tl)
         self.sources: dict[int, object] = {}
         self.luts: dict[int, np.ndarray] = {}
         self.black = np.zeros((self.H, self.W, 3), np.uint8)
@@ -80,6 +82,7 @@ class Renderer:
         frame = self._bump(frame, t)
         frame = self.look.apply(frame, idx)
         frame = self.look.bars(frame)
+        frame = self.tfx.draw(frame, t)
         frame = self.text.draw(frame, t)
         frame = self._fades(frame, t)
         self._release(t)

@@ -79,6 +79,8 @@ class Settings:
     collage: bool | None = None
     timelapse: bool | None = None
     slow_motion: bool | None = None
+    stickers: bool | None = None         # emoji stickers (None = style + YouTube trend)
+    transition_fx: bool | None = None    # animations over cuts (None = style default)
     keep_temp: bool = False
     verbose: bool = False
     quiet: bool = False                 # only warnings on the console (CLI progress bar mode)

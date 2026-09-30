@@ -447,7 +447,7 @@
       intro: $("intro").checked && picks.intro_style !== "none", outro: $("outro").checked,
     };
     Object.assign(o, picks);
-    ["letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion"].forEach((k) => (o[k] = $(k).value));
+    ["letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion", "stickers", "transition_fx"].forEach((k) => (o[k] = $(k).value));
     return o;
   }
   function restore(o) {
@@ -472,7 +472,7 @@
     $("dur-custom").classList.toggle("hidden", $("duration").value !== "custom");
     $("yt-on").checked = o.youtube !== false; $("sfx").checked = o.sfx !== false;
     $("intro").checked = o.intro !== false; $("outro").checked = o.outro !== false;
-    ["letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion"].forEach((k) => set(k, o[k] === true ? "on" : o[k] === false ? "off" : "auto"));
+    ["letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion", "stickers", "transition_fx"].forEach((k) => set(k, o[k] === true ? "on" : o[k] === false ? "off" : "auto"));
     for (const k of Object.keys(picks)) {
       picks[k] = o[k] || "auto";
       if (k === "intro_style" && o.intro === false) picks[k] = "none";

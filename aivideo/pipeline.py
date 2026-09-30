@@ -309,6 +309,14 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         director = Director(items, style, settings, plan, rng, W, H, profile.hints() if profile else None)
         tl, music = director.build(factory)
         songs = tl.meta.get("songs") or []
+        from .render.fx import plan_fx
+
+        tl.meta.setdefault("notes", []).extend(plan_fx(tl, items, style.name, settings,
+                                                        profile.hints() if profile else None, seed))
+        if profile is not None and profile.titles.get("emoji_share") is not None:
+            learned.append(f"제목 이모지 사용 {profile.titles['emoji_share']:.0%}" +
+                           (f" ({''.join(profile.titles.get('emojis', [])[:5])})" if profile.titles.get('emojis') else "")
+                           + " → 영상 스티커 양에 반영")
         prog("music", 1.0, f"음악 준비 완료 ({(music.genre if music else '없음')}, {len(songs) or 1}곡)")
         prog("edit", 1.0)
         tl.meta.update({"style": style.name, "aspect": aspect, "seed": seed, "plan_source": plan.source})
