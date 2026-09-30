@@ -112,6 +112,10 @@
         <label class="opt wide">제목
           <input id="title" type="text" maxlength="40" placeholder="비워두면 AI가 제목을 지어요">
         </label>
+        <label class="opt">촬영 시작 날짜
+          <input id="shoot_date" type="date" min="1990-01-01" max="2099-12-31">
+          <small class="muted">날짜가 틀리게 나오면 입력하세요. 첫날이 이 날짜가 되고 나머지 날은 간격대로 따라옵니다 (비우면 사진 정보 사용)</small>
+        </label>
         <label class="opt">화면 비율
           <select id="aspect">
             <option value="auto">자동</option>

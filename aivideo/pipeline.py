@@ -237,6 +237,11 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
             settings.music = str(audio_files[0])
             log.info("입력 폴더의 음악을 사용합니다: %s", audio_files[0].name)
         items = ingest(visual)
+        if settings.date:
+            from .media import shift_dates
+
+            moved = shift_dates(items, settings.date)
+            log.info("촬영 날짜를 %s부터로 맞췄습니다 (%+d일)", settings.date, moved)
         if not items:
             raise ValueError("사진이나 영상 파일을 찾지 못했습니다. (지원: jpg, png, heic, webp, mp4, mov, mkv ...)")
         log.info("미디어 %d개 (사진 %d, 영상 %d)", len(items), sum(i.kind == "image" for i in items),

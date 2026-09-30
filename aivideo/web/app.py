@@ -292,6 +292,8 @@ def clean_options(raw: dict) -> dict:
     for k, n in TEXTS.items():
         v = str(raw.get(k) or "").strip()
         out[k] = v[:n]
+    d = str(raw.get("date") or "").strip()
+    out["date"] = d if re.fullmatch(r"(19|20)\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", d) else ""
     names = raw.get("chapter_names") or []
     if isinstance(names, str):
         names = [x for x in re.split(r"[,\n]", names)]
@@ -305,7 +307,7 @@ def settings_from(opts: dict, inputs: list[str], output: str, music_file: str | 
     music = "none" if opts["music"] == "none" else (music_file if (opts["music"] == "file" and music_file) else "auto")
     s = Settings(
         inputs=inputs, output=output, style=opts["style"], aspect=opts["aspect"], quality=opts["quality"],
-        duration=opts["duration"], title=opts["title"] or None, subtitle=opts["subtitle"] or None,
+        duration=opts["duration"], title=opts["title"] or None, date=opts.get("date") or None, subtitle=opts["subtitle"] or None,
         outro_text=opts["outro_text"] or None, music=music,
         music_genre=None if opts["music_genre"] == "auto" else opts["music_genre"],
         music_volume=opts["music_volume"] if opts["music_volume"] is not None else 1.0,

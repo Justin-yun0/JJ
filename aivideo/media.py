@@ -265,6 +265,29 @@ def ingest(paths: list[Path]) -> list[MediaItem]:
     return items
 
 
+def shift_dates(items: list[MediaItem], first_day: str) -> int:
+    """The creator knows when the trip started: the first shooting day becomes ``first_day`` (YYYY-MM-DD)
+    and the other days move with it (a camera clock set wrong keeps its day-to-day spacing). Files with no
+    real capture date (copied/downloaded: only the file date) are put on that day, keeping their time.
+    Returns the number of days moved."""
+    try:
+        target = datetime.strptime(first_day.strip(), "%Y-%m-%d").date()
+    except (ValueError, AttributeError):
+        return 0
+    strong = [i.timestamp for i in items if strong_time(i) and i.ts_source != "neighbor"]
+    base = min(strong).date() if strong else None
+    delta = timedelta(days=(target - base).days) if base else timedelta(0)
+    for it in items:
+        if it.timestamp is None:
+            it.timestamp = datetime.combine(target, datetime.min.time()).replace(hour=12)
+        elif base and strong_time(it):
+            it.timestamp = it.timestamp + delta
+        else:
+            it.timestamp = datetime.combine(target, it.timestamp.time())
+        it.ts_source = it.ts_source if base and strong_time(it) else "user"
+    return delta.days
+
+
 def strong_time(item: MediaItem) -> bool:
     return item.timestamp is not None and item.ts_source not in ("mtime", "")
 
