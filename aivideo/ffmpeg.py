@@ -247,10 +247,14 @@ _HW_CODECS = {"hevc", "h264", "vp9", "av1"}
 _HW_TESTED: dict[str, bool] = {}
 _HW_BROKEN = False                 # a GPU decode failed mid-render: CPU for the rest of this process
 HWACCEL_ARGS = ["-hwaccel", "auto"]
+# threads per decoder in render workers (0 = ffmpeg decides = every core). Several workers each decoding
+# 4K with one thread per core multiplied threads and memory (a 4K HEVC decoder keeps a frame per thread),
+# which on a PC with many cores and 8-16 GB RAM ended in swapping and ~1 fps renders.
+DECODE_THREADS = 0
 
 
 def _hw_key(info: ProbeInfo) -> str:
-    return f"{info.video_codec}:{'hdr' if info.hdr else 'sdr'}"
+    return f"v2:{info.video_codec}:{'hdr' if info.hdr else 'sdr'}"
 
 
 def _hw_candidate(info: ProbeInfo) -> bool:
@@ -290,7 +294,25 @@ def _hw_selftest(path: str, info: ProbeInfo) -> bool:
         b = np.frombuffer(sw.stdout[:n], np.uint8).astype(np.int16)
         diff = float(np.abs(a - b).mean())
         log.debug("GPU decode test %s: diff %.2f", _hw_key(info), diff)
-        return bool(diff < 4.0)
+        if diff >= 4.0:
+            return False
+        # it must also be faster: copying 4K frames back from some graphics chips (DXVA2 on integrated
+        # GPUs) is slower than decoding on the CPU. Timed like a render worker decodes (bounded threads).
+        span = f"{min(3.0, max(1.0, info.duration - float(t) - 0.2)):.2f}"
+        vf2 = f"scale=1920:-2" + (f",{TONEMAP}" if info.hdr and hdr_tonemap_available() else "")
+
+        def timed(hw_on: bool) -> float:
+            args = [ffmpeg_exe(), "-hide_banner", "-nostdin", "-v", "error", *(HWACCEL_ARGS if hw_on else []),
+                    "-threads", str(render_decode_threads()), "-ss", t, "-t", span, "-i", str(path), "-an", "-sn",
+                    "-vf", vf2, "-c:v", "rawvideo", "-pix_fmt", "rgba", "-f", "null", "-"]
+            t0 = time.time()
+            r = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+                               creationflags=_NO_WINDOW)
+            return time.time() - t0 if r.returncode == 0 else 1e9
+
+        cpu_s, gpu_s = timed(False), timed(True)
+        log.debug("GPU decode speed %s: gpu %.2fs cpu %.2fs", _hw_key(info), gpu_s, cpu_s)
+        return bool(gpu_s <= cpu_s * 0.9)
     except Exception as exc:  # timeouts, missing drivers ... -> CPU decoding
         log.debug("GPU decode test failed: %s", exc)
         return False
@@ -321,6 +343,12 @@ def _hw_remember(key: str, ok: bool) -> None:
         os.replace(tmp, path)
     except Exception:
         pass
+
+
+def render_decode_threads() -> int:
+    cpu = os.cpu_count() or 2
+    workers = max(1, min(6, cpu - 1)) if cpu >= 3 else 1
+    return max(2, min(4, cpu // workers))
 
 
 def prepare_hw_decode(paths) -> list[str]:
@@ -364,7 +392,7 @@ class FrameReader:
 
     def __init__(self, path: str, start: float, fps: float, out_w: int, out_h: int,
                  crop: tuple[int, int, int, int] | None = None, speed: float = 1.0,
-                 duration: float | None = None, prefetch: int = 6, fast_decode: bool = False,
+                 duration: float | None = None, prefetch: int = 4, fast_decode: bool = False,
                  hw: bool | None = None, pix_fmt: str = "rgb24"):
         self.path, self.start, self.fps, self.crop, self.speed = str(path), float(start), float(fps), crop, float(speed)
         self.duration, self.prefetch, self.fast_decode = duration, prefetch, fast_decode
@@ -400,6 +428,8 @@ class FrameReader:
             args += ["-skip_loop_filter", "all"]
         if self.hw:
             args += HWACCEL_ARGS
+        if DECODE_THREADS and not self.fast_decode:
+            args += ["-threads", str(DECODE_THREADS), "-filter_threads", str(DECODE_THREADS)]
         args += ["-ss", f"{max(0.0, start):.3f}"]
         if duration is not None:
             args += ["-t", f"{max(0.05, duration * self.speed + 0.25):.3f}"]
