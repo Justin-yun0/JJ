@@ -212,3 +212,9 @@ main > *, #create > *, .card > *, details > * { min-width: 0; }
 .local-total { font-size: 13px; color: var(--muted); }
 .up-bar { height: 6px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line); overflow: hidden; margin-top: 10px; }
 .up-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+
+.cap-edit { margin-top: 14px; }
+.cap-edit summary { cursor: pointer; font-weight: 700; }
+.cap-list { display: grid; gap: 6px; max-height: 420px; overflow: auto; margin: 10px 0; }
+.cap-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 13px; }
+@media (max-width: 520px) { .cap-row { grid-template-columns: 1fr; } }

@@ -64,6 +64,14 @@ class TextLayer(TemplateMixin):
         return frame
 
     def _animate_caption(self, frame, ev: TextEvent, t: float, cs: CaptionStyle, highlight=()):
+        v = ev.extra if ev.kind == "story" and ev.extra else {}
+        if v.get("pos"):
+            from dataclasses import replace
+
+            cs = replace(cs, animation=v.get("anim", cs.animation), size=cs.size * float(v.get("scale", 1.0)),
+                         box=tuple(v["box"]) if v.get("box") else cs.box, rotate=float(v.get("tilt", 0.0)) or cs.rotate)
+            if not highlight and v.get("emph") is not None:
+                highlight = (int(v["emph"]),)
         local = t - ev.start
         remain = ev.end - t
         anim = cs.animation
@@ -97,7 +105,15 @@ class TextLayer(TemplateMixin):
         elif scale != 1.0:
             img = transform(img, scale)
         cy = self._caption_y(cs, img.shape[0]) + dy
-        blit(frame, img, self.W / 2, cy, alpha)
+        x = self.W / 2
+        pos = v.get("pos")
+        if pos == "top":
+            cy = self.letterbox_bar + self.H * 0.06 + img.shape[0] / 2 + dy
+        elif pos == "left":
+            x, cy = self.W * 0.05 + img.shape[1] / 2, self.H * 0.8 - img.shape[0] / 2 + dy
+        elif pos == "right":
+            x, cy = self.W * 0.95 - img.shape[1] / 2, self.H * 0.62 + dy
+        blit(frame, img, x, cy, alpha)
 
     def _draw_speech(self, frame, ev: TextEvent, t: float):
         cs = self.style.caption_for_speech()

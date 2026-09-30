@@ -83,6 +83,7 @@ class Result:
     learned: list = field(default_factory=list)       # YouTube trend summary lines
     notes: list = field(default_factory=list)         # editing notes (chapters, shortfalls, ...)
     chapters: list = field(default_factory=list)
+    captions: list = field(default_factory=list)       # editable texts: key, kind, start, end, text
 
 
 class MusicFactory:
@@ -317,6 +318,12 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
             learned.append(f"제목 이모지 사용 {profile.titles['emoji_share']:.0%}" +
                            (f" ({''.join(profile.titles.get('emojis', [])[:5])})" if profile.titles.get('emojis') else "")
                            + " → 영상 스티커 양에 반영")
+        from .render.fx import apply_caption_edits, vary_captions
+
+        vary_captions(tl, style.name, settings, seed)
+        if settings.caption_edits:
+            n_ed = apply_caption_edits(tl, settings.caption_edits)
+            tl.meta.setdefault("notes", []).append(f"직접 고친 자막 {n_ed}개 반영")
         prog("music", 1.0, f"음악 준비 완료 ({(music.genre if music else '없음')}, {len(songs) or 1}곡)")
         prog("edit", 1.0)
         tl.meta.update({"style": style.name, "aspect": aspect, "seed": seed, "plan_source": plan.source})
@@ -341,6 +348,9 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
                      chapters=list(tl.chapters))
         if interp is not None:
             res.request = interp.to_dict()
+        res.captions = [{"key": f"{e.kind}:{e.start:.2f}", "kind": e.kind, "start": round(e.start, 2),
+                         "end": round(e.end, 2), "text": e.text} for e in sorted(tl.texts, key=lambda e: e.start)
+                        if e.kind in ("title", "hook", "chapter", "story", "speech", "outro") and e.text]
         res.srt = _write_srt(tl, str(stem) + ".srt")
         if settings.thumbnail:
             thumb_item = next((i for i in items if i.id == plan.thumbnail_item), None) or max(items, key=lambda i: i.score)
@@ -378,7 +388,7 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
             fps = tl.n_frames / max(0.1, spent.get("render", 0.1))
             res.notes.append("제작 시간: " + " · ".join(f"{names[k]} {_mmss(v)}" for v, k in top) +
                              f" (렌더링 {fps:.0f}fps)")
-        res.stats = {"seconds": round(time.time() - t_start, 1), "stages": spent, "clips": len(tl.clips),
+        res.stats = {"seconds": round(time.time() - t_start, 1), "stages": spent, "seed": seed, "clips": len(tl.clips),
                      "transitions": len(tl.transitions), "captions": len(tl.texts), "bpm": tl.meta.get("bpm"),
                      "songs": len(songs), "chapters": len(tl.chapters), "resolution": f"{W}x{H}"}
         prog("finish", 1.0, "완료!")

@@ -447,7 +447,7 @@
       intro: $("intro").checked && picks.intro_style !== "none", outro: $("outro").checked,
     };
     Object.assign(o, picks);
-    ["letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion", "stickers", "transition_fx"].forEach((k) => (o[k] = $(k).value));
+    ["letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion", "stickers", "transition_fx", "caption_variety"].forEach((k) => (o[k] = $(k).value));
     return o;
   }
   function restore(o) {
@@ -472,7 +472,7 @@
     $("dur-custom").classList.toggle("hidden", $("duration").value !== "custom");
     $("yt-on").checked = o.youtube !== false; $("sfx").checked = o.sfx !== false;
     $("intro").checked = o.intro !== false; $("outro").checked = o.outro !== false;
-    ["letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion", "stickers", "transition_fx"].forEach((k) => set(k, o[k] === true ? "on" : o[k] === false ? "off" : "auto"));
+    ["letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion", "stickers", "transition_fx", "caption_variety"].forEach((k) => set(k, o[k] === true ? "on" : o[k] === false ? "off" : "auto"));
     for (const k of Object.keys(picks)) {
       picks[k] = o[k] || "auto";
       if (k === "intro_style" && o.intro === false) picks[k] = "none";
@@ -568,6 +568,24 @@
       document.execCommand("copy"); ta.remove(); done();
     }
   }
+  function renderCaptions(caps) {
+    const label = { title: "제목", hook: "오프닝", chapter: "챕터", story: "자막", speech: "말자막", outro: "엔딩" };
+    $("cap-edit").classList.toggle("hidden", !caps.length);
+    $("cap-list").innerHTML = caps.map((c) => `<label class="cap-row"><span class="muted">${mmss(c.start)} · ${label[c.kind] || c.kind}</span>
+      <input type="text" maxlength="120" data-key="${esc(c.key)}" data-orig="${esc(c.text)}" value="${esc(c.text)}"></label>`).join("");
+  }
+  $("cap-apply").addEventListener("click", async () => {
+    if (!lastJob) return;
+    const edits = {};
+    $("cap-list").querySelectorAll("input").forEach((i) => { if (i.value.trim() !== i.dataset.orig) edits[i.dataset.key] = i.value.trim(); });
+    if (!Object.keys(edits).length) { alert("바뀐 자막이 없습니다."); return; }
+    try {
+      $("player").pause();
+      const data = await api(`/api/jobs/${lastJob.id}/remix`, { json: Object.assign({}, lastJob.options, { caption_edits: edits, same_edit: true }) });
+      jobId = data.id;
+      showProgress();
+    } catch (e) { alert(e.message); }
+  });
   function showResult(j) {
     lastJob = j;
     jobId = j.id;
@@ -575,6 +593,7 @@
     const r = j.result;
     const url = (k, dl) => `/api/jobs/${j.id}/files/${k}${dl ? "?download=1" : ""}`;
     $("r-title").textContent = r.title || "완성!";
+    renderCaptions(r.captions || []);
     const st = info.options.styles.find((s) => s.value === r.style);
     $("r-meta").textContent = `${fmt(r.duration)} · ${st ? st.label : r.style} · 음악 ${r.music}` +
       (r.stats && r.stats.songs > 1 ? ` (${r.stats.songs}곡)` : "") + ` · ${r.ai === "claude" ? "Claude AI 연출" : "오프라인 AI 연출"} · 작업 ${fmt(r.stats && r.stats.seconds)}`;
