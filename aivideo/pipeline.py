@@ -45,8 +45,15 @@ class Progress:
             self.offsets[key] = (acc, w)
             acc += w
         self.labels = {k: lab for k, _, lab in STAGES}
+        self.spent: dict[str, float] = {}
+        self._cur, self._t = None, time.time()
 
     def __call__(self, stage: str, frac: float = 0.0, message: str | None = None):
+        now = time.time()
+        if stage != self._cur:
+            if self._cur:
+                self.spent[self._cur] = self.spent.get(self._cur, 0.0) + now - self._t
+            self._cur, self._t = stage, now
         start, w = self.offsets.get(stage, (0.0, 0.0))
         total = min(1.0, start + w * max(0.0, min(1.0, frac)))
         msg = message or self.labels.get(stage, stage)
@@ -161,6 +168,11 @@ def _choose_style(settings: Settings, items, plan: Plan | None):
     if faces <= 0.15 and len(items) >= 4:
         return get_style("cinematic")
     return get_style("vlog")
+
+
+def _mmss(sec: float) -> str:
+    sec = int(round(sec))
+    return f"{sec // 60}분 {sec % 60}초" if sec >= 60 else f"{sec}초"
 
 
 def _write_srt(tl, path: str) -> str | None:
@@ -344,7 +356,16 @@ def create_video(settings: Settings, progress_cb=None) -> Result:
         proj = str(stem) + "_project.json"
         Path(proj).write_text(tl.to_json(), encoding="utf-8")
         res.project = proj
-        res.stats = {"seconds": round(time.time() - t_start, 1), "clips": len(tl.clips),
+        prog("finish", 0.9)
+        spent = {k: round(v, 1) for k, v in prog.spent.items() if v >= 0.05}
+        names = {"analyze": "분석", "speech": "음성 인식", "youtube": "유튜브 학습", "music": "작곡", "render": "렌더링",
+                 "audio": "사운드", "ingest": "불러오기"}
+        top = sorted(((v, k) for k, v in spent.items() if k in names and v >= 1), reverse=True)[:4]
+        if top:
+            fps = tl.n_frames / max(0.1, spent.get("render", 0.1))
+            res.notes.append("제작 시간: " + " · ".join(f"{names[k]} {_mmss(v)}" for v, k in top) +
+                             f" (렌더링 {fps:.0f}fps)")
+        res.stats = {"seconds": round(time.time() - t_start, 1), "stages": spent, "clips": len(tl.clips),
                      "transitions": len(tl.transitions), "captions": len(tl.texts), "bpm": tl.meta.get("bpm"),
                      "songs": len(songs), "chapters": len(tl.chapters), "resolution": f"{W}x{H}"}
         prog("finish", 1.0, "완료!")

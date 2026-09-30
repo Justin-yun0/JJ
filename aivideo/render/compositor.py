@@ -109,6 +109,9 @@ class Renderer:
 def _render_segment(args):
     tl, style, lang, f0, f1, path, enc, threads, counter = args
     quiet_opencv()
+    # every worker gets its share of the cores, not all of them (no thread pile-up across workers)
+    cv2.setNumThreads(max(1, threads))
+    ffmpeg.DECODE_THREADS = max(2, min(4, threads))
     r = Renderer(tl, style, lang)
     writer = ffmpeg.VideoWriter(path, tl.width, tl.height, tl.fps, enc, threads)
     try:
@@ -217,6 +220,22 @@ def _render_parallel(tl: Timeline, style: Style, out_path: str, workdir: str, en
                 pass
 
 
+def _fit_memory(tl: Timeline, workers: int) -> int:
+    """No more render processes than free RAM holds: swapping makes a render 10-20x slower than
+    running fewer processes. A worker decoding 4K video needs ~1.3 GB, one with HD/photos ~0.7 GB."""
+    from ..utils import available_memory_gb
+
+    free = available_memory_gb()
+    if not free or workers <= 1:
+        return workers
+    big = any(c.kind == "video" and (c.src_size[0] * c.src_size[1] >= 3_500_000) for c in tl.clips)
+    per = 1.3 if big else 0.7
+    fit = max(1, int((free - 1.0) / per))
+    if fit < workers:
+        log.warning("메모리 여유 %.1fGB: 렌더링 프로세스를 %d개에서 %d개로 줄입니다", free, workers, fit)
+    return max(1, min(workers, fit))
+
+
 def _run(tl: Timeline, style: Style, out_path: str, workdir: str, enc: dict, workers: int, lang: str,
          progress) -> None:
     from concurrent.futures.process import BrokenProcessPool
@@ -241,6 +260,7 @@ def render_video(tl: Timeline, style: Style, out_path: str, workdir: str, enc: d
         # capped to keep memory reasonable (each process holds its own decoders and canvases)
         workers = max(1, min(6, cpu - 1)) if cpu >= 3 else 1
     workers = max(1, min(workers, n // 90 or 1))
+    workers = _fit_memory(tl, workers)
     t0 = time.time()
     enc = ffmpeg.pick_encoder(enc, tl.width, tl.height, tl.fps, workers) if "codec" not in enc else enc
     try:

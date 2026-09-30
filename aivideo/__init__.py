@@ -1,6 +1,6 @@
 """JJ AI Video Studio - 사진과 영상을 넣으면 AI가 자동으로 편집해 주는 영상 제작 프로그램."""
 
-__version__ = "2.1.0"
+__version__ = "2.1.1"
 
 __all__ = ["Settings", "create_video", "__version__"]
 
