@@ -108,6 +108,7 @@ class Hints:
     chapter_naming: str | None = None          # day | day_ko | time | numbered | place
     hook: bool | None = None                   # cold opens are common
     max_duration: float | None = None          # a comfortable upper length for auto mode
+    emoji_rate: float | None = None            # share of top titles that use emojis
 
 
 class Director:

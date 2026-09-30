@@ -158,3 +158,25 @@ def test_chunk_bounds_cover_the_video_and_snap_to_cuts():
     assert b[0] == 0 and b[-1] == 3600 and all(y > x for x, y in zip(b, b[1:]))
     assert 4 <= len(b) - 1 <= 12
     assert all(x % 120 == 0 for x in b[1:-1])                                # every boundary on a cut
+
+
+def test_emoji_stickers_and_transition_animations():
+    from aivideo.ai.request import parse_request
+    from aivideo.render import fx
+    from aivideo.timeline import TextEvent
+
+    assert all((fx.EMOJI_DIR / f"{n}.png").exists() for n in fx.EMOJI)
+    frame = np.full((360, 640, 3), 40, np.uint8)
+    ev = TextEvent("sticker", 1.0, 3.0, "", extra={"emoji": "laugh", "x": 0.8, "y": 0.25, "size": 0.2, "seed": 1})
+    out = frame.copy()
+    fx.draw_sticker(out, ev, 1.5)
+    assert np.abs(out.astype(int) - frame).sum() > 10000
+    for kind in fx.TFX_DRAW:
+        f = {"start": 0.0, "end": 1.0, "kind": kind, "seed": 3, "emojis": ["fire", "party"]}
+        assert not np.array_equal(fx.TFX_DRAW[kind](frame.copy(), 0.5, f, fx.DEFAULT_PALETTE), frame), kind
+    s = parse_request("이모지 많이 넣고 전환 효과 화려하게", "ko").to_dict()["settings"]
+    assert s["stickers"] is True and s["transition_fx"] is True
+    assert parse_request("이모지 없이", "ko").to_dict()["settings"]["stickers"] is False
+    from aivideo.youtube.emoji import emoji_stats
+    st = emoji_stats(["도쿄 여행 🗼✨", "오사카 먹방", "후쿠오카 🍜 브이로그"])
+    assert abs(st["emoji_share"] - 0.667) < 0.01 and "✨" in st["emojis"]

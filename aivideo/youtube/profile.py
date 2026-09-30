@@ -191,6 +191,7 @@ class TrendProfile:
             chapter_naming=ch.get("naming") or None,
             hook=hook,
             max_duration=float(self.duration["median"]) if self.duration.get("median") else None,
+            emoji_rate=self.titles.get("emoji_share"),
         )
 
     def grade_bias(self) -> dict:
@@ -394,6 +395,7 @@ def build_profile(videos: list[dict], topic: str, query: str, thumbs: dict | Non
         "exclaim": sum(1 for t in titles if "!" in t) / n,
         "keywords": [k for k, _ in words.most_common(15)],
         "samples": [v["title"] for v in sorted(videos, key=lambda v: -v["views"])[:8]],
+        **__import__("aivideo.youtube.emoji", fromlist=["emoji_stats"]).emoji_stats([v["title"] for v in videos]),
     }
     tags, tag_channels = Counter(), {}
     channels = {re.sub(r"\s+", "", v["channel"]).lower() for v in videos}

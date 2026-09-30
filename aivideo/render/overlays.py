@@ -50,6 +50,11 @@ class TextLayer(TemplateMixin):
         return min(y, self.H - img_h / 2 - self.H * 0.03)
 
     # ------------------------------------------------------------------ main
+    def _draw_sticker(self, frame, ev, t):
+        from .fx import draw_sticker
+
+        draw_sticker(frame, ev, t)
+
     def draw(self, frame: np.ndarray, t: float) -> np.ndarray:
         for ev in self.events:
             if ev.start - 0.001 <= t < ev.end:

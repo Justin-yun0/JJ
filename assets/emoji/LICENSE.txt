@@ -1,0 +1,2 @@
+Emoji images rendered from Noto Color Emoji (Google), SIL Open Font License 1.1.
+https://github.com/googlefonts/noto-emoji

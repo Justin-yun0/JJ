@@ -43,7 +43,7 @@ CHOICES = {
 }
 NUMS = {"duration": (5.0, MAX_DURATION), "pace": (0.6, 1.6), "caption_size": (0.6, 1.6), "music_volume": (0.0, 2.0),
         "original_audio": (0.0, 1.5), "endscreen": (0.0, 20.0)}
-TRISTATE = ("letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion")
+TRISTATE = ("letterbox", "grain", "date_stamp", "collage", "timelapse", "slow_motion", "stickers", "transition_fx")
 BOOLS = ("intro", "outro", "sfx", "youtube", "thumbnail")
 TEXTS = {"title": 40, "subtitle": 40, "outro_text": 40, "request": 2000, "youtube_topic": 40}
 OUTPUT_KINDS = ("video", "srt", "youtube", "thumbnail", "thumbnail_2", "thumbnail_3")
@@ -321,6 +321,7 @@ def settings_from(opts: dict, inputs: list[str], output: str, music_file: str | 
         outro_style=opts["outro_style"], endscreen=opts["endscreen"] or 0.0, music_change=opts["music_change"],
         letterbox=opts["letterbox"], grain=opts["grain"], date_stamp=opts["date_stamp"], collage=opts["collage"],
         timelapse=opts["timelapse"], slow_motion=opts["slow_motion"], quiet=True,
+        stickers=opts["stickers"], transition_fx=opts["transition_fx"],
         folder_music=False,           # "AI 자동 작곡" means composed music even when the folder holds an mp3
     )
     if s.style == "auto" and s.aspect == "9:16" and not s.request:
