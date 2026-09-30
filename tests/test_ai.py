@@ -213,3 +213,26 @@ def test_heic_photos_get_a_fast_copy(tmp_path):
     fast = load_image(str(path), max_side=800)
     assert fast.shape == direct.shape and float(np.abs(fast.astype(int) - direct).mean()) < 3
     assert proxy_path(tmp_path / "a.jpg") is None                         # JPEGs are already fast
+
+
+def test_creator_date_moves_trip_days_and_fixes_file_dates():
+    from datetime import datetime
+
+    from aivideo.media import MediaItem, shift_dates
+    from aivideo.web.app import clean_options
+
+    def it(k, ts, src):
+        return MediaItem(id=k, path=f"/x/{k}.jpg", kind="image", timestamp=ts, ts_source=src)
+
+    items = [it(0, datetime(2019, 1, 1, 9, 30), "exif"), it(1, datetime(2019, 1, 2, 18, 0), "exif"),
+             it(2, datetime(2026, 9, 30, 21, 5), "mtime")]           # copied file: only today's file date
+    assert shift_dates(items, "2025-05-03") == (datetime(2025, 5, 3) - datetime(2019, 1, 1)).days
+    assert [i.timestamp for i in items] == [datetime(2025, 5, 3, 9, 30), datetime(2025, 5, 4, 18, 0),
+                                            datetime(2025, 5, 3, 21, 5)]
+    assert items[2].ts_source == "user" and items[0].ts_source == "exif"
+    only_file_dates = [it(0, datetime(2026, 9, 29, 10, 0), "mtime"), it(1, datetime(2026, 9, 30, 11, 0), "mtime")]
+    shift_dates(only_file_dates, "2024-12-24")
+    assert {i.timestamp.date().isoformat() for i in only_file_dates} == {"2024-12-24"}
+    assert shift_dates(items, "not a date") == 0
+    assert clean_options({"date": "2025-05-03"})["date"] == "2025-05-03"
+    assert clean_options({"date": "2025-13-40"})["date"] == "" and clean_options({})["date"] == ""

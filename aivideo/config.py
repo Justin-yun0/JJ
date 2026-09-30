@@ -33,6 +33,7 @@ class Settings:
     quality: str = "standard"           # draft | standard | high
     duration: float | None = None       # target length in seconds (None = automatic), max 600
     title: str | None = None            # None = AI generated
+    date: str | None = None             # YYYY-MM-DD: first shooting day (fixes wrong/missing capture dates)
     subtitle: str | None = None
     outro_text: str | None = None
     music: str = "auto"                 # auto (AI composed) | none | path to an audio file

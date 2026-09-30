@@ -436,7 +436,7 @@
   }
   function collect() {
     const o = {
-      style, aspect: $("aspect").value, duration: durationValue(), title: $("title").value.trim(), pace: +$("pace").value,
+      style, aspect: $("aspect").value, duration: durationValue(), title: $("title").value.trim(), date: $("shoot_date").value, pace: +$("pace").value,
       quality: $("quality").value, request: $("request").value.trim(), youtube: $("yt-on").checked,
       youtube_topic: $("yt-topic").value.trim(), hook: $("hook").value, chapters: $("chapters").value,
       chapter_names: $("chapter_names").value, transition_style: $("transition_style").value, captions: $("captions").value,
@@ -455,7 +455,7 @@
     style = o.style || "auto";
     renderStyles();
     const set = (id, v) => { if ($(id) && v !== undefined && v !== null) $(id).value = v; };
-    set("aspect", o.aspect); set("title", o.title); set("quality", o.quality); set("request", o.request);
+    set("aspect", o.aspect); set("title", o.title); $("shoot_date").value = o.date || ""; set("quality", o.quality); set("request", o.request);
     set("yt-topic", o.youtube_topic); set("hook", o.hook); set("chapters", o.chapters);
     set("chapter_names", (o.chapter_names || []).join(", ")); set("transition_style", o.transition_style);
     set("captions", o.captions); set("lang", o.lang); set("music", o.music); set("music_genre", o.music_genre);
